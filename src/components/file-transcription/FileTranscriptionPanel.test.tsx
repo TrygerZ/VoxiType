@@ -51,15 +51,147 @@ describe("FileTranscriptionPanel", () => {
     vi.useRealTimers();
   });
 
-  it("shows the LLM engine picker only while cleanup is enabled", () => {
+  it("shows the unified LLM engine picker only while cleanup is enabled", () => {
     render(<FileTranscriptionPanel />);
     expect(screen.queryByLabelText("LLM engine")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("switch", { name: "Clean up with LLM" }));
 
-    const engine = screen.getByLabelText("LLM engine");
-    expect(engine).toHaveValue("groq");
+    const engine = screen.getByLabelText("LLM engine") as HTMLSelectElement;
+    expect(engine).toHaveValue("openai_compatible");
     expect(engine).toBeEnabled();
+    const values = Array.from(engine.options).map((o) => o.value);
+    expect(values).toEqual(["openai_compatible", "anthropic", "rule_based"]);
+  });
+
+  it("exposes all 6 STT engines and 30-language LanguageSelect", () => {
+    render(<FileTranscriptionPanel />);
+
+    const sttSelect = screen.getByLabelText("Transcription engine") as HTMLSelectElement;
+    expect(Array.from(sttSelect.options).map((o) => o.value)).toEqual([
+      "groq",
+      "elevenlabs",
+      "deepgram",
+      "openai",
+      "custom_openai",
+      "whisper_cpp",
+    ]);
+
+    const langCombo = screen.getByRole("combobox", { name: "Audio language" });
+    fireEvent.click(langCombo);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "ja" } });
+    fireEvent.mouseDown(screen.getByRole("option", { name: /Japanese/i }));
+
+    expect(useFileTranscriptionStore.getState().options?.language).toBe("ja");
+  });
+
+  it("validates STT and unified LLM setup guards including key reuse and local presets", () => {
+    useSettingsStore.setState({
+      settings: {
+        stt_engine: "elevenlabs",
+        elevenlabs_api_key_set: false,
+      },
+    });
+    const { rerender } = render(<FileTranscriptionPanel />);
+
+    expect(screen.getByRole("alert")).toHaveTextContent("ElevenLabs");
+    expect(screen.getByRole("button", { name: /Start/ })).toBeDisabled();
+
+    // Custom OpenAI requires valid Base URL
+    fireEvent.change(screen.getByLabelText("Transcription engine"), {
+      target: { value: "custom_openai" },
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("Base URL");
+    expect(screen.getByRole("button", { name: /Start/ })).toBeDisabled();
+
+    // Local loopback Custom OpenAI does not require an API key
+    act(() => {
+      useSettingsStore.setState({
+        settings: {
+          stt_engine: "custom_openai",
+          custom_stt_base_url: "http://localhost:8000/v1",
+        },
+      });
+    });
+    rerender(<FileTranscriptionPanel />);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Start/ })).toBeEnabled();
+
+    // whisper_cpp requires both binary and model paths
+    fireEvent.change(screen.getByLabelText("Transcription engine"), {
+      target: { value: "whisper_cpp" },
+    });
+    act(() => {
+      useSettingsStore.setState({
+        settings: {
+          whisper_cpp_model_path: "C:\\models\\ggml-base.bin",
+        },
+      });
+    });
+    rerender(<FileTranscriptionPanel />);
+    expect(screen.getByRole("alert")).toHaveTextContent("whisper.cpp");
+    expect(screen.getByRole("button", { name: /Start/ })).toBeDisabled();
+
+    act(() => {
+      useSettingsStore.setState({
+        settings: {
+          whisper_cpp_binary_path: "C:\\whisper\\whisper-cli.exe",
+          whisper_cpp_model_path: "C:\\models\\ggml-base.bin",
+          llm_provider: "local_ollama",
+          llm_base_url: "http://localhost:11434/v1",
+        },
+      });
+    });
+    rerender(<FileTranscriptionPanel />);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    // Enable LLM cleanup with local_ollama -> no API key needed
+    fireEvent.click(screen.getByRole("switch", { name: "Clean up with LLM" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Start/ })).toBeEnabled();
+
+    // Switch LLM to Anthropic without key -> blocked
+    fireEvent.change(screen.getByLabelText("LLM engine"), {
+      target: { value: "anthropic" },
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("Anthropic Claude");
+    expect(screen.getByRole("button", { name: /Start/ })).toBeDisabled();
+
+    // Switch LLM back to OpenAI-Compatible with Groq preset and reuse_stt_key=false -> requires groq_llm_api_key_set
+    fireEvent.change(screen.getByLabelText("LLM engine"), {
+      target: { value: "openai_compatible" },
+    });
+    act(() => {
+      useSettingsStore.setState({
+        settings: {
+          whisper_cpp_binary_path: "C:\\whisper\\whisper-cli.exe",
+          whisper_cpp_model_path: "C:\\models\\ggml-base.bin",
+          groq_api_key_set: true,
+          llm_provider: "groq",
+          llm_reuse_stt_key: false,
+          groq_llm_api_key_set: false,
+        },
+      });
+    });
+    rerender(<FileTranscriptionPanel />);
+    expect(screen.getByRole("alert")).toHaveTextContent("Groq");
+    expect(screen.getByRole("button", { name: /Start/ })).toBeDisabled();
+
+    // Enable reuse_stt_key -> uses groq_api_key_set and unlocks Start
+    act(() => {
+      useSettingsStore.setState({
+        settings: {
+          whisper_cpp_binary_path: "C:\\whisper\\whisper-cli.exe",
+          whisper_cpp_model_path: "C:\\models\\ggml-base.bin",
+          groq_api_key_set: true,
+          llm_provider: "groq",
+          llm_reuse_stt_key: true,
+        },
+      });
+    });
+    rerender(<FileTranscriptionPanel />);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Start/ })).toBeEnabled();
   });
 
   it("blocks starting when the chosen engine is not set up", () => {

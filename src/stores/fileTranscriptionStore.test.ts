@@ -1,7 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as tauri from "../lib/tauri";
-import { useFileTranscriptionStore, type FileItem } from "./fileTranscriptionStore";
+import {
+  normalizeFileLanguage,
+  normalizeFileLlmEngine,
+  normalizeSttEngine,
+  resolveEnabledLlmEngine,
+  useFileTranscriptionStore,
+  type FileItem,
+} from "./fileTranscriptionStore";
 
 const OPTIONS = {
   stt_engine: "groq",
@@ -248,5 +255,66 @@ describe("fileTranscriptionStore", () => {
 
     expect(await useFileTranscriptionStore.getState().exportFiles([FIRST])).toBeNull();
     expect(tauri.exportTranscripts).not.toHaveBeenCalled();
+  });
+
+  it("supports all 6 STT engines, unified LLM engines, and 30-language codes", async () => {
+    const engines = [
+      "groq",
+      "elevenlabs",
+      "deepgram",
+      "openai",
+      "custom_openai",
+      "whisper_cpp",
+    ] as const;
+
+    for (const engine of engines) {
+      expect(normalizeSttEngine(engine)).toBe(engine);
+      useFileTranscriptionStore.getState().setOptions({ stt_engine: engine });
+      expect(useFileTranscriptionStore.getState().options?.stt_engine).toBe(engine);
+    }
+    expect(normalizeSttEngine("unknown_engine")).toBe("groq");
+
+    expect(normalizeFileLlmEngine("ollama")).toBe("openai_compatible");
+    expect(normalizeFileLlmEngine("groq")).toBe("openai_compatible");
+    expect(normalizeFileLlmEngine("openai_compatible")).toBe("openai_compatible");
+    expect(normalizeFileLlmEngine("anthropic")).toBe("anthropic");
+    expect(normalizeFileLlmEngine("rule_based")).toBe("rule_based");
+    expect(normalizeFileLlmEngine("off")).toBeNull();
+    expect(normalizeFileLlmEngine(null)).toBeNull();
+
+    expect(resolveEnabledLlmEngine("off")).toBe("openai_compatible");
+    expect(resolveEnabledLlmEngine("ollama")).toBe("openai_compatible");
+    expect(resolveEnabledLlmEngine("groq")).toBe("openai_compatible");
+    expect(resolveEnabledLlmEngine("anthropic")).toBe("anthropic");
+    expect(resolveEnabledLlmEngine("rule_based")).toBe("rule_based");
+
+    expect(normalizeFileLanguage("auto")).toBe("auto");
+    expect(normalizeFileLanguage("ja")).toBe("ja");
+    expect(normalizeFileLanguage("ES")).toBe("es");
+    expect(normalizeFileLanguage("xx")).toBe("auto");
+
+    useFileTranscriptionStore.setState({ options: null, items: [queued(FIRST)] });
+    useFileTranscriptionStore.getState().initOptions({
+      stt_engine: "elevenlabs",
+      language: "ja",
+      llm_engine: "ollama",
+      apply_dictionary: true,
+    });
+    expect(useFileTranscriptionStore.getState().options).toEqual({
+      stt_engine: "elevenlabs",
+      language: "ja",
+      llm_engine: "openai_compatible",
+      apply_dictionary: true,
+    });
+
+    vi.mocked(tauri.transcribeFile).mockResolvedValueOnce(result("konnichiwa"));
+    await useFileTranscriptionStore.getState().start();
+    expect(tauri.transcribeFile).toHaveBeenCalledWith({
+      path: FIRST,
+      stt_engine: "elevenlabs",
+      language: "ja",
+      llm_engine: "openai_compatible",
+      apply_dictionary: true,
+    });
   });
 });

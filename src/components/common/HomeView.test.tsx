@@ -43,24 +43,36 @@ describe("HomeView recording actions", () => {
     });
   });
 
-  it("labels the translation target options consistently", () => {
+  it("supports all 30 languages in the translation target LanguageSelect without Auto", async () => {
+    const settings = {
+      language: "en",
+      translation_enabled: true,
+      translation_target: "en",
+    };
+    vi.mocked(tauri.getSettings).mockResolvedValueOnce(settings);
     useSettingsStore.setState({
-      settings: { language: "en", translation_enabled: true },
+      settings,
       loaded: true,
       error: null,
     });
 
     render(<HomeView />);
+    const user = userEvent.setup();
 
+    const targetCombo = screen.getByRole("combobox", { name: "Target language" });
+    await user.click(targetCombo);
+
+    expect(screen.queryByRole("option", { name: /Auto-detect/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /English/i })).toBeInTheDocument();
     expect(
-      screen.getByRole("option", { name: "English" }),
+      screen.getByRole("option", { name: /Indonesian \(Bahasa Indonesia\)/i }),
     ).toBeInTheDocument();
-    expect(
-      screen.getByRole("option", { name: "Bahasa Indonesia" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByRole("option", { name: "Indonesia" }),
-    ).not.toBeInTheDocument();
+
+    const search = screen.getByRole("textbox");
+    await user.type(search, "Japanese");
+    await user.click(screen.getByRole("option", { name: /Japanese/i }));
+
+    expect(tauri.updateSetting).toHaveBeenCalledWith("translation_target", "ja");
   });
 
   it("surfaces start recording failure as toast", async () => {
@@ -274,17 +286,82 @@ describe("HomeView v2 redesign & navigation", () => {
     expect(navSpy).toHaveBeenCalledWith("history", undefined);
   });
 
-  it("updates stt_language via the 1-click Active Setup language switcher", async () => {
+  it("updates stt_language via the Active Setup 30-language LanguageSelect", async () => {
     render(<HomeView />);
     const user = userEvent.setup();
 
-    const autoBtn = screen.getByRole("button", { name: /^Auto$/i });
-    const idBtn = screen.getByRole("button", { name: /^ID$/i });
-    expect(autoBtn).toHaveAttribute("aria-pressed", "true");
-    expect(idBtn).toHaveAttribute("aria-pressed", "false");
+    const langCombo = screen.getByRole("combobox", { name: "Language" });
+    expect(langCombo).toHaveTextContent("Auto-detect");
 
-    await user.click(idBtn);
-    expect(tauri.updateSetting).toHaveBeenCalledWith("stt_language", "id");
+    await user.click(langCombo);
+    const search = screen.getByRole("textbox");
+    await user.type(search, "Japanese");
+    await user.click(screen.getByRole("option", { name: /Japanese/i }));
+
+    expect(tauri.updateSetting).toHaveBeenCalledWith("stt_language", "ja");
+  });
+
+  it("displays accurate Speech & LLM summary for all 6 STT engines and unified LLM engines", () => {
+    const cases: Array<{
+      settings: Record<string, unknown>;
+      expected: string;
+    }> = [
+      {
+        settings: {
+          stt_engine: "elevenlabs",
+          elevenlabs_api_key_set: true,
+          llm_engine: "anthropic",
+        },
+        expected: "ElevenLabs · Claude",
+      },
+      {
+        settings: {
+          stt_engine: "deepgram",
+          deepgram_api_key_set: true,
+          llm_engine: "openai_compatible",
+          llm_provider: "local_ollama",
+        },
+        expected: "Deepgram · Ollama (Local)",
+      },
+      {
+        settings: {
+          stt_engine: "openai",
+          openai_api_key_set: true,
+          llm_engine: "openai_compatible",
+          llm_provider: "gemini",
+        },
+        expected: "OpenAI STT · Google Gemini",
+      },
+      {
+        settings: {
+          stt_engine: "custom_openai",
+          custom_stt_base_url: "http://localhost:8000/v1",
+          llm_engine: "rule_based",
+        },
+        expected: "Custom STT · Rule-based",
+      },
+      {
+        settings: {
+          stt_engine: "whisper_cpp",
+          whisper_cpp_binary_path: "C:\\whisper\\whisper-cli.exe",
+          whisper_cpp_model_path: "C:\\models\\ggml-base.bin",
+          llm_engine: "off",
+        },
+        expected: "whisper.cpp · Raw",
+      },
+    ];
+
+    const { rerender } = render(<HomeView />);
+    for (const tc of cases) {
+      useSettingsStore.setState({
+        settings: { language: "en", ...tc.settings },
+        loaded: true,
+        error: null,
+      });
+      rerender(<HomeView />);
+      expect(screen.getByText(new RegExp(tc.expected.replace(/[()]/g, "\\$&")))).toBeInTheDocument();
+      expect(screen.queryByText("No transcription engine configured")).not.toBeInTheDocument();
+    }
   });
 
   it("renders Copy and Pin icon buttons for recent items and omits banned glass classes", async () => {

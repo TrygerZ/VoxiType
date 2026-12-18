@@ -14,18 +14,90 @@ import {
   transcribeFile,
 } from "../lib/tauri";
 import { t } from "../lib/i18n";
+import { findLanguage } from "../lib/languages";
+import { getSttProvider } from "../lib/providers";
 import { toast } from "../components/ui/Toast";
 import { useHistoryStore } from "./historyStore";
 import type {
   FileTranscriptionRequest,
   FileTranscriptionResult,
+  LlmEngineId,
+  SttEngineId,
+  SttLanguageId,
   TranscriptExportFormat,
 } from "../types/app";
 import type { FileTranscriptionProgressEvent } from "../types/events";
 
 type BatchStatus = "idle" | "running" | "cancelling";
 export type ItemStatus = "queued" | "running" | "done" | "error" | "cancelled";
+export type FileLlmEngineId = "openai_compatible" | "anthropic" | "rule_based";
 export type FileJobOptions = Omit<FileTranscriptionRequest, "path">;
+
+export function normalizeSttEngine(value: unknown): SttEngineId {
+  if (typeof value === "string") {
+    const provider = getSttProvider(value);
+    if (provider) return provider.id;
+  }
+  return "groq";
+}
+
+export function normalizeFileLlmEngine(value: unknown): FileLlmEngineId | null {
+  if (value === null || value === undefined || value === "" || value === "off") {
+    return null;
+  }
+  if (value === "openai_compatible" || value === "ollama" || value === "groq") {
+    return "openai_compatible";
+  }
+  if (value === "anthropic" || value === "rule_based") {
+    return value;
+  }
+  return null;
+}
+
+export function resolveEnabledLlmEngine(value: unknown): FileLlmEngineId {
+  return normalizeFileLlmEngine(value) ?? "openai_compatible";
+}
+
+export function normalizeFileLanguage(value: unknown): SttLanguageId {
+  if (typeof value !== "string") return "auto";
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "auto") return "auto";
+  if (findLanguage(normalized)) return normalized;
+  return "auto";
+}
+
+function normalizeOptions(options: FileJobOptions): FileJobOptions {
+  return {
+    stt_engine: normalizeSttEngine(options.stt_engine),
+    language: normalizeFileLanguage(options.language),
+    llm_engine: normalizeFileLlmEngine(options.llm_engine),
+    apply_dictionary: Boolean(options.apply_dictionary),
+  };
+}
+
+function normalizeOptionsPatch(
+  current: FileJobOptions,
+  patch: Partial<FileJobOptions>,
+): FileJobOptions {
+  return {
+    stt_engine:
+      patch.stt_engine !== undefined
+        ? normalizeSttEngine(patch.stt_engine)
+        : current.stt_engine,
+    language:
+      patch.language !== undefined
+        ? normalizeFileLanguage(patch.language)
+        : current.language,
+    llm_engine:
+      patch.llm_engine !== undefined
+        ? normalizeFileLlmEngine(patch.llm_engine as LlmEngineId | null)
+        : current.llm_engine,
+    apply_dictionary:
+      patch.apply_dictionary !== undefined
+        ? Boolean(patch.apply_dictionary)
+        : current.apply_dictionary,
+  };
+}
 
 export interface FileItem {
   path: string;
@@ -182,13 +254,13 @@ export const useFileTranscriptionStore = create<FileTranscriptionStore>(
       exporting: false,
 
       initOptions: (defaults) => {
-        if (!get().options) set({ options: defaults });
+        if (!get().options) set({ options: normalizeOptions(defaults) });
       },
 
       setOptions: (patch) => {
         const { options, status } = get();
         if (!options || isBusy(status)) return;
-        set({ options: { ...options, ...patch } });
+        set({ options: normalizeOptionsPatch(options, patch) });
       },
 
       setExportFormat: (exportFormat) => set({ exportFormat }),
