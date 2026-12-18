@@ -297,7 +297,7 @@ describe("fileTranscriptionStore", () => {
     useFileTranscriptionStore.getState().initOptions({
       stt_engine: "elevenlabs",
       language: "ja",
-      llm_engine: "ollama",
+      llm_engine: normalizeFileLlmEngine("ollama"),
       apply_dictionary: true,
     });
     expect(useFileTranscriptionStore.getState().options).toEqual({

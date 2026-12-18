@@ -80,14 +80,11 @@ export type SttEngineId =
   | "custom_openai"
   | "whisper_cpp";
 
-// Temporary "ollama" | "groq" kept until U2.8/U2.9 finish migrating LLMTab & FileTranscriptionPanel.
 export type LlmEngineId =
   | "off"
   | "rule_based"
   | "openai_compatible"
-  | "anthropic"
-  | "ollama"
-  | "groq";
+  | "anthropic";
 
 export type LlmProviderPresetId =
   | "groq"
