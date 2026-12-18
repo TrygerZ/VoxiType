@@ -8,6 +8,16 @@ import { useSettingsStore } from "../../stores/settingsStore";
 describe("GeneralTab data directory settings", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(tauri.getDataDirectory).mockReset().mockResolvedValue({
+      active: "/default/app/data",
+      default: "/default/app/data",
+      pending: null,
+      lastError: null,
+    });
+    vi.mocked(tauri.pickDataDirectory).mockReset().mockResolvedValue(null);
+    vi.mocked(tauri.setDataDirectory).mockReset().mockResolvedValue(undefined);
+    vi.mocked(tauri.restrictDataDirectory).mockReset().mockResolvedValue(undefined);
+    vi.mocked(tauri.restartApp).mockReset().mockResolvedValue(undefined);
     useSettingsStore.setState({
       settings: {
         language: "id",
@@ -28,9 +38,11 @@ describe("GeneralTab data directory settings", () => {
 
     render(<GeneralTab />);
 
-    expect(await screen.findByTestId("active-data-directory")).toHaveTextContent(
-      "/active/data/dir",
-    );
+    await waitFor(() => {
+      expect(screen.getByTestId("active-data-directory")).toHaveTextContent(
+        "/active/data/dir",
+      );
+    });
     expect(screen.queryByTestId("pending-data-directory")).not.toBeInTheDocument();
     expect(screen.queryByTestId("restart-app-button")).not.toBeInTheDocument();
     expect(
@@ -48,9 +60,11 @@ describe("GeneralTab data directory settings", () => {
 
     render(<GeneralTab />);
 
-    expect(await screen.findByTestId("active-data-directory")).toHaveTextContent(
-      "/active/data/dir",
-    );
+    await waitFor(() => {
+      expect(screen.getByTestId("active-data-directory")).toHaveTextContent(
+        "/active/data/dir",
+      );
+    });
     const pendingElement = await screen.findByTestId("pending-data-directory");
     expect(pendingElement).toBeInTheDocument();
     expect(pendingElement).toHaveTextContent("/pending/restart/dir");
@@ -70,9 +84,11 @@ describe("GeneralTab data directory settings", () => {
 
     render(<GeneralTab />);
 
-    expect(await screen.findByTestId("active-data-directory")).toHaveTextContent(
-      "/default/data/dir",
-    );
+    await waitFor(() => {
+      expect(screen.getByTestId("active-data-directory")).toHaveTextContent(
+        "/default/data/dir",
+      );
+    });
     const errorElement = await screen.findByTestId("data-directory-last-error");
     expect(errorElement).toBeInTheDocument();
     expect(errorElement).toHaveTextContent("Target directory not writable");
@@ -91,9 +107,11 @@ describe("GeneralTab data directory settings", () => {
 
     render(<GeneralTab />);
 
-    expect(await screen.findByTestId("active-data-directory")).toHaveTextContent(
-      "/active/data/dir",
-    );
+    await waitFor(() => {
+      expect(screen.getByTestId("active-data-directory")).toHaveTextContent(
+        "/active/data/dir",
+      );
+    });
     const applyButton = screen.getByRole("button", { name: "Terapkan" });
     expect(applyButton).toBeDisabled();
 
@@ -147,8 +165,13 @@ describe("GeneralTab data directory settings", () => {
 
     render(<GeneralTab />);
 
-    await screen.findByTestId("active-data-directory");
+    await waitFor(() => {
+      expect(screen.getByTestId("active-data-directory")).toHaveTextContent(
+        "/active/data/dir",
+      );
+    });
     await user.click(screen.getByRole("button", { name: /Pilih folder/i }));
+    await screen.findByTestId("selected-data-directory");
     await user.click(screen.getByRole("button", { name: "Terapkan" }));
 
     expect(await screen.findByTestId("acl-restrict-prompt")).toBeInTheDocument();
@@ -189,6 +212,7 @@ describe("GeneralTab data directory settings", () => {
 
     const chooseButton = screen.getByRole("button", { name: /Pilih folder/i });
     await user.click(chooseButton);
+    await screen.findByTestId("selected-data-directory");
     const applyButton = screen.getByRole("button", { name: "Terapkan" });
     await user.click(applyButton);
 

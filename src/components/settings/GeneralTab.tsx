@@ -344,13 +344,21 @@ function DataDirectoryRow({
   const [aclRejected, setAclRejected] = useState(false);
 
   useEffect(() => {
+    let active = true;
     void getDataDirectory()
       .then((status) => {
+        if (!active) return;
         setDataDirectoryStatus(status);
         setPendingRestart(status.pending);
         setLastError(status.lastError);
       })
-      .catch((e: unknown) => setDataError(formatTauriError(e)));
+      .catch((e: unknown) => {
+        if (!active) return;
+        setDataError(formatTauriError(e));
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const chooseDataDirectory = async () => {
