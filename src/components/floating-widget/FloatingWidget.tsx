@@ -1,5 +1,5 @@
 import { type SyntheticEvent, useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, Check } from "lucide-react";
+import { AlertTriangle, Check, XCircle } from "lucide-react";
 
 import { useT } from "../../lib/i18n";
 import {
@@ -211,7 +211,9 @@ export function FloatingWidget({
   // When persistently visible, the window is no longer hidden after a result,
   // so revert the success/error flash back to the idle pill ourselves.
   const showingResult =
-    (state === "idle" && wordCount !== null) || state === "error";
+    (state === "idle" && wordCount !== null) ||
+    state === "error" ||
+    Boolean(errorMessage);
   useEffect(() => {
     if (!alwaysRender || !showingResult) return;
     const timer = setTimeout(() => reset(), 2200);
@@ -220,10 +222,10 @@ export function FloatingWidget({
 
   if (!alwaysRender && state === "idle" && !errorMessage) return null;
 
-  const isSuccess = state === "idle" && wordCount !== null;
+  const isError = Boolean(errorMessage) || state === "error";
+  const isSuccess = !isError && state === "idle" && wordCount !== null;
   const reachedTarget = outcome?.injected !== false;
-  const isErrorOrMissed =
-    Boolean(errorMessage) || state === "error" || (isSuccess && !reachedTarget);
+  const isMissedInjection = isSuccess && !reachedTarget;
   const isInjectedSuccess = isSuccess && reachedTarget;
 
   const handlePointerActivity = () => {
@@ -239,15 +241,16 @@ export function FloatingWidget({
     phase === "hidden" ||
     phase === "revealing-fade";
 
-  const activeStateSizeClass = isErrorOrMissed
-    ? "vx-widget-pill--error"
-    : isInjectedSuccess
-      ? "vx-widget-pill--success"
-      : state === "processing"
-        ? "vx-widget-pill--processing"
-        : state === "recording"
-          ? "vx-widget-pill--recording"
-          : "vx-widget-pill--idle";
+  const activeStateSizeClass =
+    isError || isMissedInjection
+      ? "vx-widget-pill--error"
+      : isInjectedSuccess
+        ? "vx-widget-pill--success"
+        : state === "processing"
+          ? "vx-widget-pill--processing"
+          : state === "recording"
+            ? "vx-widget-pill--recording"
+            : "vx-widget-pill--idle";
 
   const pillPhaseClass =
     phase === "hiding-shrink" || phase === "revealing-fade"
@@ -265,15 +268,17 @@ export function FloatingWidget({
 
   const stateBorderClass = isCapsuleOrHidden
     ? "border-vx-border-strong justify-center px-2"
-    : isErrorOrMissed
+    : isError
       ? "border-vx-semantic-error px-3 gap-[7px]"
-      : isInjectedSuccess
-        ? "border-vx-semantic-success px-3 gap-[7px]"
-        : state === "processing"
-          ? "border-vx-border-strong px-3 gap-2"
-          : state === "recording"
-            ? "border-[1.5px] border-vx-accent-ember px-2.5 gap-2"
-            : "border-vx-border-default hover:border-vx-border-strong px-2.5 gap-2";
+      : isMissedInjection
+        ? "border-vx-semantic-warning px-3 gap-[7px]"
+        : isInjectedSuccess
+          ? "border-vx-semantic-success px-3 gap-[7px]"
+          : state === "processing"
+            ? "border-vx-border-strong px-3 gap-2"
+            : state === "recording"
+              ? "border-[1.5px] border-vx-accent-ember px-2.5 gap-2"
+              : "border-vx-border-default hover:border-vx-border-strong px-2.5 gap-2";
 
   return (
     <div
@@ -306,10 +311,20 @@ export function FloatingWidget({
               : "vx-widget-content--hidden"
           }`}
         >
-          {isErrorOrMissed ? (
+          {isError ? (
+            <>
+              <XCircle
+                className="h-3.5 w-3.5 shrink-0 text-vx-semantic-error"
+                strokeWidth={1.75}
+              />
+              <span className="truncate whitespace-nowrap text-[11px] font-medium text-vx-text-primary">
+                {t("widget.error")}
+              </span>
+            </>
+          ) : isMissedInjection ? (
             <>
               <AlertTriangle
-                className="h-3.5 w-3.5 shrink-0 text-vx-semantic-error"
+                className="h-3.5 w-3.5 shrink-0 text-vx-semantic-warning"
                 strokeWidth={1.75}
               />
               <span className="truncate whitespace-nowrap text-[11px] font-medium text-vx-text-primary">

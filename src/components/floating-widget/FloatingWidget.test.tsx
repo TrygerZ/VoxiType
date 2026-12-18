@@ -25,6 +25,7 @@ describe("FloatingWidget", () => {
       durationSec: 0,
       wordCount: null,
       errorMessage: null,
+      outcome: null,
     });
   });
 
@@ -289,7 +290,7 @@ describe("FloatingWidget", () => {
     expect(pill).toHaveAttribute("data-animation-phase", "hidden");
   });
 
-  it("shows Saved to History with error border when text missed the target app", () => {
+  it("shows Saved to History with warning border and icon when text missed the target app", () => {
     useAppStore.setState({
       state: "idle",
       wordCount: 4,
@@ -300,8 +301,45 @@ describe("FloatingWidget", () => {
 
     const pill = screen.getByTestId("floating-widget-pill");
     expect(pill).not.toHaveClass("border-vx-semantic-success");
-    expect(pill).toHaveClass("border-vx-semantic-error", "vx-widget-pill--error");
+    expect(pill).not.toHaveClass("border-vx-semantic-error");
+    expect(pill).toHaveClass("border-vx-semantic-warning", "vx-widget-pill--error");
     expect(screen.getByText("Saved to History")).toBeInTheDocument();
+    expect(screen.queryByText("Transcription failed")).not.toBeInTheDocument();
+    expect(pill.querySelector("svg")).toHaveClass("text-vx-semantic-warning");
+  });
+
+  it("shows Transcription failed with error border and icon on transcription error", () => {
+    useAppStore.setState({
+      state: "error",
+      errorMessage: "STT failed",
+    });
+
+    render(<FloatingWidget alwaysRender />);
+
+    const pill = screen.getByTestId("floating-widget-pill");
+    expect(pill).toHaveClass("border-vx-semantic-error", "vx-widget-pill--error");
+    expect(pill).not.toHaveClass("border-vx-semantic-warning");
+    expect(screen.getByText("Transcription failed")).toBeInTheDocument();
+    expect(screen.queryByText("Saved to History")).not.toBeInTheDocument();
+    expect(pill.querySelector("svg")).toHaveClass("text-vx-semantic-error");
+  });
+
+  it("prioritizes transcription error over missed-injection state when both are present", () => {
+    useAppStore.setState({
+      state: "idle",
+      errorMessage: "STT failed",
+      wordCount: 5,
+      outcome: { injected: false, appContext: null },
+    });
+
+    render(<FloatingWidget alwaysRender />);
+
+    const pill = screen.getByTestId("floating-widget-pill");
+    expect(pill).toHaveClass("border-vx-semantic-error", "vx-widget-pill--error");
+    expect(pill).not.toHaveClass("border-vx-semantic-warning");
+    expect(screen.getByText("Transcription failed")).toBeInTheDocument();
+    expect(screen.queryByText("Saved to History")).not.toBeInTheDocument();
+    expect(pill.querySelector("svg")).toHaveClass("text-vx-semantic-error");
   });
 
   it("unregisters listeners immediately if resolved after effect unmount (disposed flag)", async () => {
