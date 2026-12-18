@@ -17,7 +17,10 @@ mod groq_llm_tests;
 
 pub use factory::LlmFactory;
 pub use fallback::FallbackFormatter;
-pub use types::{GroqLlmConfig, LlmEngineKind, LlmMode, OllamaConfig, RuleBasedConfig};
+pub use types::{
+    AnthropicLlmConfig, GroqLlmConfig, LlmEngineKind, LlmMode, OllamaConfig, OpenAiCompatLlmConfig,
+    RuleBasedConfig,
+};
 
 use async_trait::async_trait;
 

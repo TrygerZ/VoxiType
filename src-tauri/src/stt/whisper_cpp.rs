@@ -425,6 +425,7 @@ mod tests {
                 &SttConfig {
                     language: "id".to_string(),
                     initial_prompt: None,
+                    hotwords: Vec::new(),
                     temperature: 0.0,
                 },
             )
@@ -608,6 +609,7 @@ done
         SttConfig {
             language: "id".to_string(),
             initial_prompt: None,
+            hotwords: Vec::new(),
             temperature: 0.0,
         }
     }

@@ -371,6 +371,12 @@ fn build_file_formatter(
         LlmEngineKind::Groq => LlmFactory::groq(groq),
         LlmEngineKind::RuleBased => Ok(LlmFactory::rule_based(RuleBasedConfig::default())),
         LlmEngineKind::Off => Ok(LlmFactory::off()),
+        LlmEngineKind::OpenAiCompatible | LlmEngineKind::Anthropic => {
+            Err(AppError::invalid_input(format!(
+                "LLM engine {:?} is not yet wired into file transcription",
+                kind
+            )))
+        }
     }
 }
 

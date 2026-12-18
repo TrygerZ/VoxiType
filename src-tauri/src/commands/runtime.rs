@@ -235,7 +235,11 @@ fn stt_configs_from_settings(
 ) -> Result<(GroqSttConfig, WhisperCppConfig)> {
     let api_key = match kind {
         SttEngineKind::Groq => decrypted_api_key_from_settings(state, settings)?,
-        SttEngineKind::WhisperCpp => String::new(),
+        SttEngineKind::WhisperCpp
+        | SttEngineKind::ElevenLabs
+        | SttEngineKind::Deepgram
+        | SttEngineKind::OpenAi
+        | SttEngineKind::CustomOpenAi => String::new(),
     };
     let groq = GroqSttConfig {
         api_key,
@@ -289,6 +293,15 @@ pub fn build_stt_for_kind(
             crate::stt::whisper_cpp::validate_config(&whisper_cpp)?;
         }
         SttEngineKind::Groq => {}
+        SttEngineKind::ElevenLabs
+        | SttEngineKind::Deepgram
+        | SttEngineKind::OpenAi
+        | SttEngineKind::CustomOpenAi => {
+            return Err(AppError::invalid_input(format!(
+                "STT engine {:?} is not yet wired",
+                kind
+            )))
+        }
     }
     SttFactory::create(kind, groq, whisper_cpp)
 }
@@ -322,6 +335,10 @@ fn stt_cache_key(
             "{}|{}|{}",
             whisper_cpp.binary_path, whisper_cpp.model_path, whisper_cpp.threads
         ),
+        SttEngineKind::ElevenLabs
+        | SttEngineKind::Deepgram
+        | SttEngineKind::OpenAi
+        | SttEngineKind::CustomOpenAi => format!("{kind:?}|{model}"),
     }
 }
 
@@ -431,6 +448,7 @@ pub fn build_stt_config_for_language(db: &Database, language: String) -> SttConf
     SttConfig {
         language,
         initial_prompt,
+        hotwords: Vec::new(),
         temperature: 0.0,
     }
 }

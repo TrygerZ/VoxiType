@@ -80,6 +80,12 @@ impl LlmFactory {
                 Self::groq(groq)?,
                 Self::rule_based(rule_based),
             ))),
+            LlmEngineKind::OpenAiCompatible | LlmEngineKind::Anthropic => {
+                Err(crate::error::AppError::invalid_input(format!(
+                    "LLM engine {:?} is not yet wired into LlmFactory::create",
+                    kind
+                )))
+            }
         }
     }
 }

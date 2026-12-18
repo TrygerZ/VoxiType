@@ -6,7 +6,10 @@ pub mod types;
 pub mod whisper_cpp;
 
 pub use factory::SttFactory;
-pub use types::{GroqSttConfig, SttConfig, SttEngineKind, TranscriptionResult, WhisperCppConfig};
+pub use types::{
+    DeepgramSttConfig, ElevenLabsSttConfig, GroqSttConfig, OpenAiSttConfig, SttConfig,
+    SttEngineKind, TranscriptionResult, WhisperCppConfig,
+};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;

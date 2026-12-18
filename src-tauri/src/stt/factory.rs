@@ -28,6 +28,13 @@ impl SttFactory {
         match kind {
             SttEngineKind::Groq => Self::groq(groq),
             SttEngineKind::WhisperCpp => Ok(Self::whisper_cpp(whisper_cpp)),
+            SttEngineKind::ElevenLabs
+            | SttEngineKind::Deepgram
+            | SttEngineKind::OpenAi
+            | SttEngineKind::CustomOpenAi => Err(crate::error::AppError::invalid_input(format!(
+                "STT engine {:?} is not yet wired into SttFactory::create",
+                kind
+            ))),
         }
     }
 }

@@ -900,6 +900,7 @@ pub async fn test_whisper_cpp(
     let config = SttConfig {
         language,
         initial_prompt: None,
+        hotwords: Vec::new(),
         temperature: 0.0,
     };
     let silence = vec![0.0; 16_000];
