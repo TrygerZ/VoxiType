@@ -50,20 +50,47 @@ impl GroqLlmFormatter {
         })
     }
 
-    async fn chat(&self, system: &str, user: &str, max_tokens: u32) -> Result<String> {
-        if self.config.api_key.trim().is_empty() {
-            return Err(AppError::llm_api_key_missing("Groq API key is not set"));
-        }
-        let body = json!({
+    fn build_chat_body(&self, system: &str, user: &str, max_tokens: u32) -> serde_json::Value {
+        json!({
             "model": self.config.model,
             "messages": [
                 { "role": "system", "content": system },
-                { "role": "user", "content": format!("Dictated text (format only, do NOT answer):\n\n{}", user) },
+                { "role": "user", "content": user },
             ],
             "temperature": 0.0, // Force 0.0 for strict formatting
             "max_tokens": max_tokens,
             "stream": false,
-        });
+        })
+    }
+
+    pub(crate) fn build_format_request(
+        &self,
+        text: &str,
+        mode: &LlmMode,
+        language: &str,
+    ) -> serde_json::Value {
+        let system = system_prompt(mode, language);
+        let user = format!("{}\n\n{}", format_user_prefix(language), text);
+        let max_tokens = effective_max_tokens(word_count(text), self.config.max_tokens);
+        self.build_chat_body(&system, &user, max_tokens)
+    }
+
+    pub(crate) fn build_translate_request(
+        &self,
+        text: &str,
+        source: &str,
+        target: &str,
+    ) -> serde_json::Value {
+        let system = translation_prompt(source, target);
+        let user = format!("{}\n\n{}", translation_user_prefix(), text);
+        let max_tokens = effective_max_tokens(word_count(text), self.config.max_tokens);
+        self.build_chat_body(&system, &user, max_tokens)
+    }
+
+    async fn chat(&self, body: serde_json::Value) -> Result<String> {
+        if self.config.api_key.trim().is_empty() {
+            return Err(AppError::llm_api_key_missing("Groq API key is not set"));
+        }
 
         // Retry transient failures with exponential backoff; auth fails fast.
         let text = crate::util::retry_with_backoff(3, std::time::Duration::from_secs(1), || {
@@ -155,17 +182,13 @@ fn parse_chat_response(text: &str) -> Result<String> {
 #[async_trait]
 impl LlmFormatter for GroqLlmFormatter {
     async fn format(&self, text: &str, mode: &LlmMode, language: &str) -> Result<String> {
-        let system = system_prompt(mode, language);
-        let user = format!("{}\n\n{}", format_user_prefix(language), text);
-        let max_tokens = effective_max_tokens(word_count(text), self.config.max_tokens);
-        self.chat(&system, &user, max_tokens).await
+        let body = self.build_format_request(text, mode, language);
+        self.chat(body).await
     }
 
     async fn translate(&self, text: &str, source: &str, target: &str) -> Result<String> {
-        let system = translation_prompt(source, target);
-        let user = format!("{}\n\n{}", translation_user_prefix(), text);
-        let max_tokens = effective_max_tokens(word_count(text), self.config.max_tokens);
-        self.chat(&system, &user, max_tokens).await
+        let body = self.build_translate_request(text, source, target);
+        self.chat(body).await
     }
 
     fn name(&self) -> &'static str {

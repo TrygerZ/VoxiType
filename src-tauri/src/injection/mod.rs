@@ -8,6 +8,9 @@ pub mod command;
 pub mod hybrid;
 pub mod keystroke;
 
+#[cfg(test)]
+mod command_tests;
+
 pub use command::VoiceCommand;
 pub use hybrid::HybridInjector;
 

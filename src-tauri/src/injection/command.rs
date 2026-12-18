@@ -6,7 +6,7 @@
 
 use enigo::{Direction, Enigo, Key, Keyboard};
 
-use super::{letter_key, modifier_key, new_enigo, KeyGuard};
+use super::{letter_key, new_enigo};
 use crate::error::{AppError, Result};
 
 /// A recognized editing action.
@@ -79,11 +79,84 @@ pub fn verify_target_window(expected: Option<isize>, current: Option<isize>) -> 
     Ok(())
 }
 
+/// Modifier-plus-key chord executed for an editing voice command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct KeyChord {
+    pub modifiers: Vec<Key>,
+    pub key: Key,
+}
+
+pub(crate) fn command_chord(command: VoiceCommand, is_macos: bool) -> Option<KeyChord> {
+    let primary = if is_macos { Key::Meta } else { Key::Control };
+    let chord = |modifiers: Vec<Key>, key: Key| Some(KeyChord { modifiers, key });
+    match command {
+        VoiceCommand::DeleteWord => {
+            // Option+Backspace (macOS) or Ctrl+Backspace (Win/Linux) deletes the previous word.
+            let modifier = if is_macos { Key::Alt } else { Key::Control };
+            chord(vec![modifier], Key::Backspace)
+        }
+        VoiceCommand::Redo if is_macos => chord(vec![Key::Meta, Key::Shift], letter_key('z')),
+        VoiceCommand::Redo => chord(vec![Key::Control], letter_key('y')),
+        VoiceCommand::SelectAll => chord(vec![primary], letter_key('a')),
+        VoiceCommand::Copy => chord(vec![primary], letter_key('c')),
+        VoiceCommand::Paste => chord(vec![primary], letter_key('v')),
+        VoiceCommand::Cut => chord(vec![primary], letter_key('x')),
+        VoiceCommand::Undo => chord(vec![primary], letter_key('z')),
+        VoiceCommand::Save => chord(vec![primary], letter_key('s')),
+        VoiceCommand::NewLine
+        | VoiceCommand::NewParagraph
+        | VoiceCommand::Tab
+        | VoiceCommand::Backspace
+        | VoiceCommand::Escape => None,
+    }
+}
+
+/// RAII guard that releases every pressed modifier key in reverse order on drop.
+struct ModifiersGuard<'a> {
+    enigo: &'a mut Enigo,
+    pressed: Vec<Key>,
+}
+
+impl Drop for ModifiersGuard<'_> {
+    fn drop(&mut self) {
+        for &key in self.pressed.iter().rev() {
+            let _ = self.enigo.key(key, Direction::Release);
+        }
+    }
+}
+
+fn execute_chord(
+    enigo: &mut Enigo,
+    chord: KeyChord,
+    map_err: impl Fn(enigo::InputError) -> AppError,
+) -> Result<()> {
+    let mut guard = ModifiersGuard {
+        enigo,
+        pressed: Vec::with_capacity(chord.modifiers.len()),
+    };
+    for modifier in chord.modifiers {
+        guard
+            .enigo
+            .key(modifier, Direction::Press)
+            .map_err(&map_err)?;
+        guard.pressed.push(modifier);
+    }
+    guard
+        .enigo
+        .key(chord.key, Direction::Click)
+        .map_err(&map_err)?;
+    Ok(())
+}
+
 /// Execute a voice command by simulating the corresponding keystrokes.
 pub fn execute(command: VoiceCommand) -> Result<()> {
     let mut enigo = new_enigo()?;
 
     let map_err = |e| AppError::injection(format!("Keystroke failed: {e}"));
+
+    if let Some(chord) = command_chord(command, cfg!(target_os = "macos")) {
+        return execute_chord(&mut enigo, chord, map_err);
+    }
 
     match command {
         VoiceCommand::NewLine => {
@@ -101,72 +174,36 @@ pub fn execute(command: VoiceCommand) -> Result<()> {
                 .key(Key::Backspace, Direction::Click)
                 .map_err(map_err)?;
         }
-        VoiceCommand::DeleteWord => {
-            // Ctrl+Backspace (Win/Linux) or Cmd+Backspace (macOS) deletes the previous word.
-            let modifier = modifier_key();
-            enigo.key(modifier, Direction::Press).map_err(map_err)?;
-            let _guard = KeyGuard {
-                enigo: &mut enigo,
-                key: modifier,
-            };
-            _guard
-                .enigo
-                .key(Key::Backspace, Direction::Click)
-                .map_err(map_err)?;
+        VoiceCommand::Escape => {
+            enigo.key(Key::Escape, Direction::Click).map_err(map_err)?;
         }
-        VoiceCommand::SelectAll
+        VoiceCommand::DeleteWord
+        | VoiceCommand::SelectAll
         | VoiceCommand::Copy
         | VoiceCommand::Paste
         | VoiceCommand::Cut
         | VoiceCommand::Undo
         | VoiceCommand::Redo
-        | VoiceCommand::Save => combo(&mut enigo, command, map_err)?,
-        VoiceCommand::Escape => {
-            enigo.key(Key::Escape, Direction::Click).map_err(map_err)?;
+        | VoiceCommand::Save => {
+            return Err(AppError::injection(format!(
+                "Missing key chord for command {command:?}"
+            )));
         }
     }
-    Ok(())
-}
-
-/// Layout-independent letter key for a Ctrl/Cmd combo command.
-///
-/// `Key::Unicode(letter)` resolves through `VkKeyScanW` on Windows, which fails
-/// on non-Latin keyboard layouts; `letter_key` uses the positional virtual key
-/// there instead. Returns `None` for commands that are not combos.
-fn combo_key(command: VoiceCommand) -> Option<Key> {
-    match command {
-        VoiceCommand::SelectAll => Some(letter_key('a')),
-        VoiceCommand::Copy => Some(letter_key('c')),
-        VoiceCommand::Paste => Some(letter_key('v')),
-        VoiceCommand::Cut => Some(letter_key('x')),
-        VoiceCommand::Undo => Some(letter_key('z')),
-        VoiceCommand::Redo => Some(letter_key('y')),
-        VoiceCommand::Save => Some(letter_key('s')),
-        _ => None,
-    }
-}
-
-/// Simulate Ctrl+<key> on Windows/Linux or Cmd+<key> on macOS.
-fn combo(
-    enigo: &mut Enigo,
-    command: VoiceCommand,
-    map_err: impl Fn(enigo::InputError) -> AppError,
-) -> Result<()> {
-    let key = combo_key(command)
-        .ok_or_else(|| AppError::injection(format!("{command:?} is not a combo command")))?;
-    let modifier = modifier_key();
-    enigo.key(modifier, Direction::Press).map_err(&map_err)?;
-    let _guard = KeyGuard {
-        enigo,
-        key: modifier,
-    };
-    _guard.enigo.key(key, Direction::Click).map_err(&map_err)?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Layout-independent letter key for combo commands (excludes `DeleteWord`).
+    fn combo_key(command: VoiceCommand) -> Option<Key> {
+        if command == VoiceCommand::DeleteWord {
+            return None;
+        }
+        command_chord(command, cfg!(target_os = "macos")).map(|chord| chord.key)
+    }
 
     #[test]
     fn matches_known_phrases_both_languages() {
@@ -201,7 +238,12 @@ mod tests {
         assert_eq!(combo_key(VoiceCommand::Paste), Some(letter_key('v')));
         assert_eq!(combo_key(VoiceCommand::Cut), Some(letter_key('x')));
         assert_eq!(combo_key(VoiceCommand::Undo), Some(letter_key('z')));
-        assert_eq!(combo_key(VoiceCommand::Redo), Some(letter_key('y')));
+        let expected_redo = if cfg!(target_os = "macos") {
+            letter_key('z')
+        } else {
+            letter_key('y')
+        };
+        assert_eq!(combo_key(VoiceCommand::Redo), Some(expected_redo));
         assert_eq!(combo_key(VoiceCommand::Save), Some(letter_key('s')));
     }
 
