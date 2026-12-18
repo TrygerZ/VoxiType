@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-18
+
+### Bug Fixes
+- Fixed the floating overlay widget showing "Saved to History" on transcription failures; transcription errors now render a distinct red error state while missed text injections render a warning state with "Saved to History".
+- Fixed the floating overlay widget staying in English after switching the UI language by hydrating the saved locale on mount and broadcasting live `language_changed` events from the backend.
+- Fixed `"file"` appearing as a selectable dictation mode in Modes settings, Home, and per-app rules; `"file"` is now rejected on write and legacy stored values safely coerce to dictation at runtime.
+- Fixed Groq translation requests prepending the formatting wrapper prompt, preventing instruction conflicts during LLM translation.
+- Fixed Groq LLM configuration ignoring custom `llm_model` settings by honoring the configured model (with a legacy Ollama seed guard), exposing a debounced Groq model input in LLM settings, resetting the default model on engine switch, and rejecting blank `llm_model` values.
+- Fixed dictation and command-mode completions dropping active application context when recording `app_context` in history and emitting completion events.
+- Fixed file transcription drag-and-drop accepting unsupported `.opus`, `.webm`, and `.wma` files that fail decoding.
+- Fixed completed multi-file transcription cards ignoring their collapsed default state by wiring an accessible expand/collapse accordion toggle on both completed and partial-issue cards.
+- Fixed History mode and pinned filters operating only on client-loaded rows by moving filtering and pagination to backend `get_history` and FTS5 `search_history` queries.
+- Fixed Onboarding Groq setup allowing users to click Save without an API key when no key is stored, and aligned Quick Settings immediate and Continue persistence across language, theme, and sound cues.
+- Fixed macOS voice command shortcuts so Delete Word sends Option+Backspace and Redo sends Command+Shift+Z, with RAII modifier cleanup on keystroke errors.
+- Fixed cancelling a `whisper.cpp` file transcription leaving the `whisper-cli` child process running; cancellation now terminates and reaps the subprocess immediately and aborts partial completion.
+- Fixed missing backend type validation on boolean settings (`floating_widget`, `sound_cues`, `translation_enabled`, `command_mode`, `telemetry`, `per_app_mode`, `auto_start`, `auto_update`, `onboarding_completed`).
+
+### Improvements
+- Removed unused dead code and dependencies (`PanelHeader`, three unused SVG icon assets, unreachable standalone `about` view, and `vite-plugin-svgr`), and updated read-only `whisper.cpp` path hints and placeholders to reflect Browse-only selection.
+- Expanded automated test coverage to 514 Rust tests and 291 frontend tests across 44 suites.
+
 ## [0.8.0] - 2026-11-27
 
 ### New Features
