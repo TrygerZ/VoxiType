@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-18
+
+### New Features
+- Added multi-provider Speech-to-Text (STT) support behind `SttEngine`: Groq Whisper, ElevenLabs Scribe, Deepgram Nova (Nova-3 `keyterm` and Nova-2 `keywords` boosting), OpenAI Audio (`gpt-4o-mini-transcribe`, `gpt-4o-transcribe`, `whisper-1`, and custom model IDs), Custom OpenAI-Compatible endpoints, and Offline `whisper.cpp`, with provider tier badges and live connection tests.
+- Replaced dedicated Ollama and Groq LLM engines with a unified OpenAI-Compatible adapter (12 cloud and local presets including Groq, OpenRouter, OpenAI, Gemini, DeepSeek, Cerebras, Together, Ollama, LM Studio, llama.cpp, vLLM, and Custom endpoints) and a native Anthropic Claude adapter, complete with live model fetching (`fetch_llm_models`), provider testing (`test_llm_provider`), and optional STT API key reuse for Groq and OpenAI.
+- Expanded dictation, translation, dictionary, file transcription, Home, and onboarding language selection from 3 options to a 30-language ISO 639-1 catalog powered by a searchable `LanguageSelect` combobox, and bypassed EN/ID-specific transcription heuristics and translation skip guards for other languages.
+- Added Universal (`all`) dictionary entries with hybrid hotword boosting and an opt-in `hotwords_on_auto_all` setting with a language-bias warning when using auto-detect.
+- Redesigned Onboarding into an adaptive 7-step flow (`Welcome`, `Microphone`, `Data Directory`, `STT Setup`, `Hotkey`, `Smoke Test`, `Complete`): merged quick language, theme, and sound-cue toggles into Welcome, moved Data Directory before STT setup with persisted resume at `stt_setup`, added Cloud vs. Offline provider setup with inline AI formatting selection, and added a Manual Record/Stop fallback with a distinct processing state in Smoke Test.
+
+### Improvements
+- Set fresh-install default LLM formatting to `off` while automatically migrating legacy `"ollama"` and `"groq"` installations at startup to their equivalent `openai_compatible` presets without data loss.
+- Upgraded File Transcription and Home setup readiness guards to support all 6 STT providers, unified LLM engines, isolated per-job provider/model overrides, and the 30-language catalog.
+- Expanded English and Indonesian translations across all new provider controls, language pickers, dictionary universal badges, and onboarding steps.
+- Expanded automated test coverage to 542 Rust tests and 323 frontend tests across 45 suites.
+
+### Security
+- Added SSRF-safe API base URL validation (`validate_api_base_url`) that enforces HTTPS for remote endpoints while allowing HTTP only on loopback addresses (`127.0.0.1`, `localhost`, `[::1]`), paired with same-origin redirect protection on shared API HTTP clients.
+- Pinned fixed-host cloud STT and LLM providers to their official endpoints on the backend so stored API keys cannot be exfiltrated via overridden base URLs, and extended AES-256-GCM at-rest encryption and UI masking across all 14 provider API key settings.
+
 ## [0.8.1] - 2026-12-18
 
 ### Bug Fixes
