@@ -94,7 +94,7 @@ pub async fn transcribe_chunks(
     mut chunks: mpsc::Receiver<Vec<f32>>,
     stt: Arc<dyn SttEngine>,
     config: &SttConfig,
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
     total: u32,
     on_progress: impl Fn(Progress),
 ) -> Result<RawTranscript> {
@@ -105,14 +105,10 @@ pub async fn transcribe_chunks(
     let mut stt_issue = None;
     on_progress(Progress::Transcribing { done, total });
     while let Some(chunk) = chunks.recv().await {
-        // ponytail: cancelling mid-chunk drops the request; a running
-        // whisper.cpp child still finishes (bounded by its own timeout).
-        let outcome = tokio::select! {
-            r = stt.transcribe(&chunk, config) => r,
-            _ = until_cancelled(cancel) => return Err(cancelled()),
-        };
+        let outcome = stt.transcribe_cancellable(&chunk, config, cancel).await;
         let result = match outcome {
             Ok(r) => r,
+            Err(e) if e.code == ErrorCode::Cancelled => return Err(e),
             Err(e) if done == 0 => return Err(e),
             Err(e) => {
                 stt_issue = Some(StageIssue {
@@ -410,11 +406,12 @@ mod tests {
     #[tokio::test]
     async fn transcribes_chunks_in_order_and_reports_progress() {
         let progress = Mutex::new(Vec::new());
+        let cancel = Arc::new(AtomicBool::new(false));
         let out = transcribe_chunks(
             channel_with(vec![vec![0.0; 3], vec![0.0; 5]]),
             Arc::new(EchoLenStt { fail_len: None }),
             &SttConfig::default(),
-            &AtomicBool::new(false),
+            &cancel,
             2,
             |p| progress.lock().unwrap().push(p),
         )
@@ -433,11 +430,12 @@ mod tests {
 
     #[tokio::test]
     async fn stt_failure_after_first_chunk_keeps_partial_transcript() {
+        let cancel = Arc::new(AtomicBool::new(false));
         let out = transcribe_chunks(
             channel_with(vec![vec![0.0; 3], vec![0.0; 5], vec![0.0; 7]]),
             Arc::new(EchoLenStt { fail_len: Some(5) }),
             &SttConfig::default(),
-            &AtomicBool::new(false),
+            &cancel,
             3,
             |_| {},
         )
@@ -450,11 +448,12 @@ mod tests {
 
     #[tokio::test]
     async fn stt_failure_on_first_chunk_is_an_error() {
+        let cancel = Arc::new(AtomicBool::new(false));
         let result = transcribe_chunks(
             channel_with(vec![vec![0.0; 5]]),
             Arc::new(EchoLenStt { fail_len: Some(5) }),
             &SttConfig::default(),
-            &AtomicBool::new(false),
+            &cancel,
             1,
             |_| {},
         )
@@ -464,11 +463,12 @@ mod tests {
 
     #[tokio::test]
     async fn cancel_aborts_in_flight_chunk() {
+        let cancel = Arc::new(AtomicBool::new(true));
         let err = transcribe_chunks(
             channel_with(vec![vec![0.0; 3]]),
             Arc::new(HangingStt),
             &SttConfig::default(),
-            &AtomicBool::new(true),
+            &cancel,
             1,
             |_| {},
         )

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, Loader2, XCircle } from "lucide-react";
 
 import { useDebouncedApiKey } from "../../hooks/useDebouncedApiKey";
@@ -19,6 +19,10 @@ import { StatusBadge } from "../ui/StatusBadge";
 import { toast } from "../ui/Toast";
 import { SettingsGroup, SettingsHeader, SettingsRow } from "./SettingsLayout";
 
+const DEFAULT_OLLAMA_MODEL = "qwen2.5:3b";
+const DEFAULT_GROQ_MODEL = "llama-3.1-8b-instant";
+const MODEL_SAVE_DEBOUNCE_MS = 600;
+
 type TestStatus = "idle" | "testing" | "ok" | "fail" | "err";
 
 interface OllamaTestState {
@@ -27,12 +31,80 @@ interface OllamaTestState {
   error?: string;
 }
 
+function defaultModelForEngine(engine: string): string | null {
+  if (engine === "groq") return DEFAULT_GROQ_MODEL;
+  if (engine === "ollama") return DEFAULT_OLLAMA_MODEL;
+  return null;
+}
+
+function useDebouncedModel(
+  storedModel: string,
+  engine: string,
+  update: (key: string, value: unknown) => Promise<void>,
+) {
+  const [localModel, setLocalModel] = useState(storedModel);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingRef = useRef<string | null>(null);
+  const updateRef = useRef(update);
+  updateRef.current = update;
+
+  useEffect(() => {
+    setLocalModel(storedModel);
+  }, [storedModel, engine]);
+
+  const cancel = useCallback(() => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    pendingRef.current = null;
+  }, []);
+
+  const flush = useCallback(() => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    const trimmed = pendingRef.current?.trim() ?? "";
+    pendingRef.current = null;
+    if (trimmed) {
+      void invokeAction(() => updateRef.current("llm_model", trimmed));
+    }
+  }, []);
+
+  useEffect(() => flush, [flush]);
+
+  const onModelChange = useCallback((value: string) => {
+    setLocalModel(value);
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    const trimmed = value.trim();
+    if (!trimmed) {
+      pendingRef.current = null;
+      return;
+    }
+    pendingRef.current = value;
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null;
+      pendingRef.current = null;
+      void invokeAction(() => updateRef.current("llm_model", trimmed));
+    }, MODEL_SAVE_DEBOUNCE_MS);
+  }, []);
+
+  return { localModel, setLocalModel, onModelChange, flush, cancel };
+}
+
 export function LLMTab() {
   const t = useT();
   const settings = useSettingsStore((s) => s.settings);
   const update = useSettingsStore((s) => s.update);
   const engine = getStringSetting(settings.llm_engine, "ollama");
-  const ollamaModel = getStringSetting(settings.llm_model, "qwen2.5:3b");
+  const storedModel = getStringSetting(
+    settings.llm_model,
+    defaultModelForEngine(engine) ?? DEFAULT_OLLAMA_MODEL,
+  );
   const groqKeySet = getBooleanSetting(settings.groq_api_key_set, false);
   const [testStatus, setTestStatus] = useState<TestStatus>("idle");
   const [ollamaTest, setOllamaTest] = useState<OllamaTestState>({
@@ -46,11 +118,30 @@ export function LLMTab() {
     };
   }, []);
 
+  const {
+    localModel,
+    setLocalModel,
+    onModelChange,
+    flush: flushModelSave,
+    cancel: cancelModelSave,
+  } = useDebouncedModel(storedModel, engine, update);
+
   const { localKey, onKeyChange } = useDebouncedApiKey(
     getStringSetting(settings.groq_api_key, ""),
     update,
     t("settings.stt.saved"),
   );
+
+  const handleEngineChange = (nextEngine: string) => {
+    cancelModelSave();
+    setOllamaTest({ status: "idle" });
+    const nextModel = defaultModelForEngine(nextEngine);
+    if (nextModel) setLocalModel(nextModel);
+    void invokeAction(async () => {
+      await update("llm_engine", nextEngine);
+      if (nextModel) await update("llm_model", nextModel);
+    });
+  };
 
   const handleTestApi = async () => {
     if (!localKey.trim() && !groqKeySet) return;
@@ -81,7 +172,7 @@ export function LLMTab() {
   };
 
   const handleTestOllama = async () => {
-    const trimmed = ollamaModel.trim();
+    const trimmed = localModel.trim();
     if (!trimmed) return;
     setOllamaTest({ status: "testing" });
     try {
@@ -113,9 +204,7 @@ export function LLMTab() {
               { value: "off", label: "Off" },
             ]}
             value={engine}
-            onChange={(e) =>
-              void invokeAction(() => update("llm_engine", e.target.value))
-            }
+            onChange={(e) => handleEngineChange(e.target.value)}
             className="w-full sm:w-52"
           />
         </SettingsRow>
@@ -126,12 +215,13 @@ export function LLMTab() {
           <div className="flex flex-col gap-3 px-4 py-4">
             <Input
               label={t("settings.llm.ollama_model")}
-              placeholder="qwen2.5:3b"
-              value={ollamaModel}
+              placeholder={DEFAULT_OLLAMA_MODEL}
+              value={localModel}
               onChange={(e) => {
                 setOllamaTest({ status: "idle" });
-                void invokeAction(() => update("llm_model", e.target.value));
+                onModelChange(e.target.value);
               }}
+              onBlur={flushModelSave}
             />
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <span className="text-xs text-vx-text-dim">
@@ -163,7 +253,7 @@ export function LLMTab() {
                   size="sm"
                   onClick={() => void handleTestOllama()}
                   disabled={
-                    ollamaTest.status === "testing" || !ollamaModel.trim()
+                    ollamaTest.status === "testing" || !localModel.trim()
                   }
                 >
                   {t("settings.llm.test_ollama")}
@@ -194,6 +284,14 @@ export function LLMTab() {
               }
               value={localKey}
               onChange={(e) => onKeyChange(e.target.value)}
+            />
+            <Input
+              label={t("settings.llm.groq_model")}
+              placeholder={DEFAULT_GROQ_MODEL}
+              hint={t("settings.llm.groq_model_hint")}
+              value={localModel}
+              onChange={(e) => onModelChange(e.target.value)}
+              onBlur={flushModelSave}
             />
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <span className="text-xs text-vx-text-dim">

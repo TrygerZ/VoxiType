@@ -12,6 +12,9 @@ pub mod prompts;
 pub mod rule_based;
 pub mod types;
 
+#[cfg(test)]
+mod groq_llm_tests;
+
 pub use factory::LlmFactory;
 pub use fallback::FallbackFormatter;
 pub use types::{GroqLlmConfig, LlmEngineKind, LlmMode, OllamaConfig, RuleBasedConfig};

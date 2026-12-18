@@ -49,3 +49,7 @@ export interface NoticeEvent {
 export interface ThemeChangedEvent {
   theme: ThemePreference;
 }
+
+export interface LanguageChangedEvent {
+  language: string;
+}

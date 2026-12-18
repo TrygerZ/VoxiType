@@ -101,42 +101,10 @@ impl<'a> HistoryRepository<'a> {
 
     pub fn list(&self, filter: &HistoryFilter) -> Result<Vec<TranscriptionEntry>> {
         self.db.with_conn(|c| {
-            let mut sql = String::from(
-                "SELECT id, created_at, text_raw, text_formatted, source_lang, target_lang,
-                        mode, stt_engine, stt_confidence, llm_engine, duration_ms,
-                        word_count, character_count, is_pinned, app_context
-                 FROM transcriptions WHERE 1=1",
-            );
-            if filter.mode.is_some() {
-                sql.push_str(" AND mode = :mode");
-            }
-            if filter.source_lang.is_some() {
-                sql.push_str(" AND source_lang = :lang");
-            }
-            if filter.pinned_only == Some(true) {
-                sql.push_str(" AND is_pinned = 1");
-            }
-            // `id DESC` breaks ties on second-granularity `created_at` so offset
-            // pagination never duplicates or skips rows at page boundaries (L-8).
-            sql.push_str(" ORDER BY created_at DESC, id DESC");
-            let limit = filter.limit.unwrap_or(100).min(10000) as i64;
-            let offset = filter.offset.unwrap_or(0) as i64;
-            sql.push_str(" LIMIT :limit OFFSET :offset");
-
-            let mut stmt = c.prepare(&sql)?;
-            let mode = filter.mode.clone().unwrap_or_default();
-            let lang = filter.source_lang.clone().unwrap_or_default();
-            let mut params: Vec<(&str, &dyn rusqlite::ToSql)> = Vec::new();
-            if filter.mode.is_some() {
-                params.push((":mode", &mode));
-            }
-            if filter.source_lang.is_some() {
-                params.push((":lang", &lang));
-            }
-            params.push((":limit", &limit));
-            params.push((":offset", &offset));
-            let rows = stmt.query_map(params.as_slice(), row_to_entry)?;
-            Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+            let mut sql =
+                format!("SELECT {SELECT_TRANSCRIPTIONS_COLUMNS} FROM transcriptions t WHERE 1=1");
+            append_filter_clauses(&mut sql, filter);
+            query_with_filter(c, &sql, filter, None)
         })
     }
 
@@ -175,20 +143,17 @@ impl<'a> HistoryRepository<'a> {
         })
     }
 
-    pub fn search(&self, query: &str) -> Result<Vec<TranscriptionEntry>> {
+    pub fn search(&self, query: &str, filter: &HistoryFilter) -> Result<Vec<TranscriptionEntry>> {
         self.db.with_conn(|c| {
-            let mut stmt = c.prepare(
-                "SELECT t.id, t.created_at, t.text_raw, t.text_formatted, t.source_lang,
-                        t.target_lang, t.mode, t.stt_engine, t.stt_confidence, t.llm_engine,
-                        t.duration_ms, t.word_count, t.character_count, t.is_pinned, t.app_context
-                 FROM transcriptions t
-                 JOIN transcriptions_fts f ON f.rowid = t.rowid
-                 WHERE transcriptions_fts MATCH ?1
-                 ORDER BY t.created_at DESC LIMIT 100",
-            )?;
+            let mut sql = format!(
+                "SELECT {SELECT_TRANSCRIPTIONS_COLUMNS} \
+                 FROM transcriptions t \
+                 JOIN transcriptions_fts f ON f.rowid = t.rowid \
+                 WHERE transcriptions_fts MATCH :query"
+            );
+            append_filter_clauses(&mut sql, filter);
             let safe = sanitize_fts5(query);
-            let rows = stmt.query_map([&safe], row_to_entry)?;
-            Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+            query_with_filter(c, &sql, filter, Some(&safe))
         })
     }
 
@@ -282,6 +247,51 @@ fn sanitize_fts5(query: &str) -> String {
     }
 }
 
+const SELECT_TRANSCRIPTIONS_COLUMNS: &str =
+    "t.id, t.created_at, t.text_raw, t.text_formatted, t.source_lang, t.target_lang, \
+     t.mode, t.stt_engine, t.stt_confidence, t.llm_engine, t.duration_ms, \
+     t.word_count, t.character_count, t.is_pinned, t.app_context";
+
+fn append_filter_clauses(sql: &mut String, filter: &HistoryFilter) {
+    if filter.mode.is_some() {
+        sql.push_str(" AND t.mode = :mode");
+    }
+    if filter.source_lang.is_some() {
+        sql.push_str(" AND t.source_lang = :lang");
+    }
+    if filter.pinned_only == Some(true) {
+        sql.push_str(" AND t.is_pinned = 1");
+    }
+    // `t.id DESC` breaks ties on second-granularity `created_at` so offset
+    // pagination never duplicates or skips rows at page boundaries (L-8).
+    sql.push_str(" ORDER BY t.created_at DESC, t.id DESC LIMIT :limit OFFSET :offset");
+}
+
+fn query_with_filter(
+    conn: &rusqlite::Connection,
+    sql: &str,
+    filter: &HistoryFilter,
+    query: Option<&str>,
+) -> Result<Vec<TranscriptionEntry>> {
+    let limit = filter.limit.unwrap_or(100).min(10000) as i64;
+    let offset = filter.offset.unwrap_or(0) as i64;
+    let mut stmt = conn.prepare(sql)?;
+    let mut params: Vec<(&str, &dyn rusqlite::ToSql)> = Vec::new();
+    if let Some(ref q) = query {
+        params.push((":query", q));
+    }
+    if let Some(ref mode) = filter.mode {
+        params.push((":mode", mode));
+    }
+    if let Some(ref lang) = filter.source_lang {
+        params.push((":lang", lang));
+    }
+    params.push((":limit", &limit));
+    params.push((":offset", &offset));
+    let rows = stmt.query_map(params.as_slice(), row_to_entry)?;
+    Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+}
+
 fn row_to_entry(r: &rusqlite::Row) -> rusqlite::Result<TranscriptionEntry> {
     Ok(TranscriptionEntry {
         id: r.get(0)?,
@@ -336,21 +346,23 @@ mod tests {
         let all = repo.list(&HistoryFilter::default()).unwrap();
         assert_eq!(all.len(), 2);
 
-        let found = repo.search("voxitype").unwrap();
+        let found = repo.search("voxitype", &HistoryFilter::default()).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].id, "a");
 
         // Multi-word search (non-consecutive) should find the matching entry
-        let found_multi = repo.search("halo voxitype").unwrap();
+        let found_multi = repo
+            .search("halo voxitype", &HistoryFilter::default())
+            .unwrap();
         assert_eq!(found_multi.len(), 1);
         assert_eq!(found_multi[0].id, "a");
 
         // Prefix search — partial word matches completed words
-        let found_prefix = repo.search("voxi").unwrap();
+        let found_prefix = repo.search("voxi", &HistoryFilter::default()).unwrap();
         assert_eq!(found_prefix.len(), 1);
         assert_eq!(found_prefix[0].id, "a");
 
-        let found_prefix = repo.search("hal").unwrap();
+        let found_prefix = repo.search("hal", &HistoryFilter::default()).unwrap();
         assert_eq!(found_prefix.len(), 1);
         assert_eq!(found_prefix[0].id, "a");
 
@@ -410,7 +422,12 @@ mod tests {
         assert_eq!(remaining[0].id, "b");
 
         // FTS stays in sync after the bulk delete.
-        assert_eq!(repo.search("satu").unwrap().len(), 0);
+        assert_eq!(
+            repo.search("satu", &HistoryFilter::default())
+                .unwrap()
+                .len(),
+            0
+        );
 
         // keep_pinned=false wipes everything.
         let removed = repo.clear(false).unwrap();

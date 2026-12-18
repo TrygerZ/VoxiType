@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, FileAudio, X } from "lucide-react";
+import { AlertTriangle, ChevronDown, ChevronUp, FileAudio, X } from "lucide-react";
 
 import { useT } from "../../lib/i18n";
 import type { FileItem } from "../../stores/fileTranscriptionStore";
@@ -133,12 +133,15 @@ export function FileQueueItem({
   item,
   locked,
   exporting,
+  defaultOpen = true,
   onRemove,
   onRetry,
   onExport,
 }: FileQueueItemProps) {
   const t = useT();
   const { copied, copy } = useCopyFeedback(t);
+  const [userOpen, setUserOpen] = useState<boolean | null>(null);
+  const open = userOpen ?? defaultOpen;
   const now = useNow(item.status === "running");
   const name = fileName(item.path);
   const dir = dirName(item.path);
@@ -229,6 +232,27 @@ export function FileQueueItem({
   }
 
   if (item.status === "done" && result) {
+    const toggleButton = (
+      <IconButton
+        size="sm"
+        tone="ghost"
+        aria-expanded={open}
+        label={
+          open
+            ? t("file.hide_result", { name })
+            : t("file.show_result", { name })
+        }
+        icon={
+          open ? (
+            <ChevronUp className="h-3.5 w-3.5" />
+          ) : (
+            <ChevronDown className="h-3.5 w-3.5" />
+          )
+        }
+        onClick={() => setUserOpen(!open)}
+      />
+    );
+
     const hasPartialIssue = Boolean(result.stt_issue || result.llm_issue);
     if (hasPartialIssue) {
       return (
@@ -244,7 +268,23 @@ export function FileQueueItem({
                 {t("file.words_partial", { count: result.word_count })}
               </span>
             </div>
-            <div className="flex shrink-0 items-center gap-2.5">
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => void copy(result.text)}
+              >
+                {copied ? t("file.copied") : t("file.copy")}
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={exporting}
+                aria-label={t("file.export_one", { name })}
+                onClick={() => onExport(item.path)}
+              >
+                {t("file.export_btn")}
+              </Button>
               <Button
                 variant="secondary"
                 size="sm"
@@ -261,47 +301,33 @@ export function FileQueueItem({
                     : t("file.partial_llm_badge")
                 }
               />
+              {toggleButton}
             </div>
           </div>
 
-          {result.stt_issue && (
-            <IssueNote
-              className="rounded-[6px] px-2.5 py-2"
-              text={issueText(t, "file.partial_stt", result.stt_issue)}
-            />
-          )}
-          {result.llm_issue && (
-            <IssueNote
-              className="rounded-[6px] px-2.5 py-2"
-              text={issueText(t, "file.partial_llm", result.llm_issue)}
-            />
-          )}
+          {open && (
+            <>
+              {result.stt_issue && (
+                <IssueNote
+                  className="rounded-[6px] px-2.5 py-2"
+                  text={issueText(t, "file.partial_stt", result.stt_issue)}
+                />
+              )}
+              {result.llm_issue && (
+                <IssueNote
+                  className="rounded-[6px] px-2.5 py-2"
+                  text={issueText(t, "file.partial_llm", result.llm_issue)}
+                />
+              )}
 
-          <div
-            aria-label={`${t("file.result_label")}: ${name}`}
-            className="bg-vx-bg-subtle border border-vx-border-subtle rounded-[6px] px-3.5 py-2.5 text-[14px] leading-6 text-vx-text-primary whitespace-pre-wrap"
-          >
-            {result.text}
-          </div>
-
-          <div className="flex items-center justify-end gap-2">
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => void copy(result.text)}
-            >
-              {copied ? t("file.copied") : t("file.copy")}
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={exporting}
-              aria-label={t("file.export_one", { name })}
-              onClick={() => onExport(item.path)}
-            >
-              {t("file.export_btn")}
-            </Button>
-          </div>
+              <div
+                aria-label={`${t("file.result_label")}: ${name}`}
+                className="bg-vx-bg-subtle border border-vx-border-subtle rounded-[6px] px-3.5 py-2.5 text-[14px] leading-6 text-vx-text-primary whitespace-pre-wrap"
+              >
+                {result.text}
+              </div>
+            </>
+          )}
         </li>
       );
     }
@@ -344,14 +370,17 @@ export function FileQueueItem({
             >
               {t("file.export_btn")}
             </Button>
+            {toggleButton}
           </div>
         </div>
-        <div
-          aria-label={`${t("file.result_label")}: ${name}`}
-          className="bg-vx-bg-subtle border border-vx-border-subtle rounded-[6px] px-3.5 py-2.5 text-[14px] leading-6 text-vx-text-primary whitespace-pre-wrap"
-        >
-          {result.text}
-        </div>
+        {open && (
+          <div
+            aria-label={`${t("file.result_label")}: ${name}`}
+            className="bg-vx-bg-subtle border border-vx-border-subtle rounded-[6px] px-3.5 py-2.5 text-[14px] leading-6 text-vx-text-primary whitespace-pre-wrap"
+          >
+            {result.text}
+          </div>
+        )}
       </li>
     );
   }

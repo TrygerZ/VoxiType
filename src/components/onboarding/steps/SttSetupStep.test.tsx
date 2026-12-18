@@ -58,5 +58,66 @@ describe("SttSetupStep", () => {
     const details = document.querySelector("details");
     expect(details).not.toBeNull();
     expect(details).not.toHaveAttribute("open");
+    expect(
+      screen.getByPlaceholderText(t("settings.stt.binary_placeholder")),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByPlaceholderText(t("settings.stt.model_placeholder")),
+    ).toBeInTheDocument();
+  });
+
+  it("blocks Save on empty Groq key, clears error on typing, and allows saved key or Skip", async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn();
+    const onSkip = vi.fn();
+    const onApiKeyChange = vi.fn();
+
+    const { rerender } = render(
+      <SttSetupStep
+        {...defaultProps}
+        onSave={onSave}
+        onSkip={onSkip}
+        onApiKeyChange={onApiKeyChange}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: t("onboarding.stt.save") }));
+    expect(onSave).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Enter a Groq API key first.",
+    );
+
+    await user.type(
+      screen.getByLabelText(t("onboarding.stt.groq.api_key")),
+      "g",
+    );
+    expect(onApiKeyChange).toHaveBeenCalled();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: t("onboarding.stt.skip") }));
+    expect(onSkip).toHaveBeenCalledOnce();
+
+    rerender(
+      <SttSetupStep
+        {...defaultProps}
+        apiKey="gsk_valid_key"
+        onSave={onSave}
+        onSkip={onSkip}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: t("onboarding.stt.save") }));
+    expect(onSave).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <SttSetupStep
+        {...defaultProps}
+        apiKey=""
+        groqKeySet
+        onSave={onSave}
+        onSkip={onSkip}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: t("onboarding.stt.save") }));
+    expect(onSave).toHaveBeenCalledTimes(2);
   });
 });

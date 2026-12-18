@@ -2,14 +2,24 @@ import React, { useEffect } from "react";
 import ReactDOM from "react-dom/client";
 import { FloatingWidget } from "./components/floating-widget/FloatingWidget";
 import { useTauriEvents } from "./hooks/useTauriEvents";
+import { setLanguage } from "./lib/i18n";
 import { getSettings, onEvent, revealFloatingWidget } from "./lib/tauri";
 import { applyTheme, normalizeThemePreference } from "./lib/theme";
-import type { ThemeChangedEvent } from "./types/events";
+import { useSettingsStore } from "./stores/settingsStore";
+import type { LanguageChangedEvent, ThemeChangedEvent } from "./types/events";
 import "./styles/index.css";
 
 // Make the overlay window background transparent.
 document.documentElement.classList.add("vx-transparent");
 document.body.classList.add("vx-transparent");
+
+function applyOverlayLanguage(rawLanguage: unknown) {
+  if (typeof rawLanguage !== "string" || !rawLanguage) return;
+  setLanguage(rawLanguage);
+  useSettingsStore.setState((s) => ({
+    settings: { ...s.settings, language: rawLanguage },
+  }));
+}
 
 export function FloatingApp() {
   // Tell the backend the page mounted so it can re-sync the pipeline state.
@@ -20,10 +30,11 @@ export function FloatingApp() {
     void revealFloatingWidget();
   }, []);
 
-  // Load initial theme preference and keep the overlay synced with theme_changed events.
+  // Load initial theme & language preferences and keep the overlay synced live.
   useEffect(() => {
     let active = true;
-    let hasEventUpdate = false;
+    let hasThemeEvent = false;
+    let hasLanguageEvent = false;
     let cleanupTheme: () => void = () => undefined;
 
     const applyPreference = (rawTheme: unknown) => {
@@ -33,22 +44,33 @@ export function FloatingApp() {
 
     void getSettings()
       .then((settings) => {
-        if (!active || hasEventUpdate) return;
-        applyPreference(settings?.theme);
+        if (!active) return;
+        if (!hasThemeEvent) applyPreference(settings?.theme);
+        if (!hasLanguageEvent) applyOverlayLanguage(settings?.language);
       })
       .catch(() => {});
 
-    const unlistenPromise = onEvent<ThemeChangedEvent>("theme_changed", (payload) => {
+    const unlistenTheme = onEvent<ThemeChangedEvent>("theme_changed", (payload) => {
       if (!active) return;
-      hasEventUpdate = true;
+      hasThemeEvent = true;
       applyPreference(payload.theme);
     });
+
+    const unlistenLanguage = onEvent<LanguageChangedEvent>(
+      "language_changed",
+      (payload) => {
+        if (!active) return;
+        hasLanguageEvent = true;
+        applyOverlayLanguage(payload.language);
+      },
+    );
 
     return () => {
       active = false;
       cleanupTheme();
       cleanupTheme = () => undefined;
-      unlistenPromise.then((fn) => fn()).catch(() => {});
+      unlistenTheme.then((fn) => fn()).catch(() => {});
+      unlistenLanguage.then((fn) => fn()).catch(() => {});
     };
   }, []);
 

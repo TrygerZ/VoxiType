@@ -81,7 +81,7 @@ describe("STTTab", () => {
     expect(testButton).toBeDisabled();
   });
 
-  it("shows an empty whisper-cli path with the hint placeholder when unset", () => {
+  it("shows localized read-only browse placeholders for unset whisper paths", () => {
     useSettingsStore.setState({
       settings: {
         language: "id",
@@ -93,8 +93,16 @@ describe("STTTab", () => {
 
     render(<STTTab />);
 
-    const binaryInput = screen.getByPlaceholderText("whisper-cli");
+    const binaryInput = screen.getByPlaceholderText(
+      "Pilih whisper-cli lewat Telusuri",
+    );
     expect(binaryInput).toHaveValue("");
-    expect(binaryInput).toHaveAttribute("placeholder", "whisper-cli");
+    expect(binaryInput).toHaveAttribute("readonly");
+
+    const modelInput = screen.getByPlaceholderText(
+      "Pilih ggml-*.bin lewat Telusuri",
+    );
+    expect(modelInput).toHaveValue("");
+    expect(modelInput).toHaveAttribute("readonly");
   });
 });

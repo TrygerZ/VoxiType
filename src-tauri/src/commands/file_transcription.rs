@@ -49,7 +49,7 @@ const FILE_OLLAMA_TIMEOUT: Duration = Duration::from_secs(120);
 #[derive(Default)]
 pub struct FileJobState {
     running: AtomicBool,
-    cancel: AtomicBool,
+    cancel: Arc<AtomicBool>,
     picking: AtomicBool,
 }
 
@@ -130,9 +130,7 @@ pub async fn pick_audio_files<R: Runtime>(
     pick_gated_files(&app, &state, PICKER_KIND_AUDIO_FILE, MAX_BATCH_FILES).await
 }
 
-const SUPPORTED_AUDIO_EXTENSIONS: &[&str] = &[
-    "mp3", "wav", "m4a", "aac", "flac", "ogg", "opus", "webm", "wma",
-];
+const SUPPORTED_AUDIO_EXTENSIONS: &[&str] = &["mp3", "wav", "m4a", "aac", "flac", "ogg"];
 
 fn has_supported_audio_extension(path: &Path) -> bool {
     path.extension()
@@ -405,7 +403,7 @@ fn validate_request(
 async fn run_job<R: Runtime>(
     app: &AppHandle<R>,
     state: &AppStateInner,
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
     request: &FileTranscriptionRequest,
 ) -> Result<FileTranscriptionResult> {
     let settings = SettingsSnapshot::load(&state.db)?;
@@ -466,7 +464,7 @@ async fn transcribe_path(
     path: PathBuf,
     stt: std::sync::Arc<dyn crate::stt::SttEngine>,
     config: &crate::stt::SttConfig,
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
     report: impl Fn(file_job::Progress),
 ) -> Result<RawTranscript> {
     let file = tokio::task::spawn_blocking(move || AudioFile::open(&path))

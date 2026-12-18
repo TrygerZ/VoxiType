@@ -202,4 +202,81 @@ describe("FileTranscriptionPanel", () => {
     expect(formatElapsed(59_999)).toBe("00:59");
     expect(formatElapsed(3_600_000 + 61_000)).toBe("1:01:01");
   });
+
+  it("expands a single completed file by default and toggles collapsed/expanded", () => {
+    useFileTranscriptionStore.setState({
+      items: [done(MEETING, "Single transcript body", 0, 5000)],
+    });
+
+    render(<FileTranscriptionPanel />);
+
+    const toggle = screen.getByRole("button", { name: "Hide result of meeting.mp3" });
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("Single transcript body")).toBeInTheDocument();
+
+    fireEvent.click(toggle);
+    expect(screen.queryByText("Single transcript body")).not.toBeInTheDocument();
+
+    const expandToggle = screen.getByRole("button", { name: "Show result of meeting.mp3" });
+    expect(expandToggle).toHaveAttribute("aria-expanded", "false");
+
+    fireEvent.click(expandToggle);
+    expect(screen.getByText("Single transcript body")).toBeInTheDocument();
+  });
+
+  it("collapses completed files by default in a multi-file batch and expands on toggle", () => {
+    useFileTranscriptionStore.setState({
+      items: [
+        done(MEETING, "First batch transcript", 0, 5000),
+        done(LECTURE, "Second batch transcript", 0, 6000),
+      ],
+    });
+
+    render(<FileTranscriptionPanel />);
+
+    expect(screen.queryByText("First batch transcript")).not.toBeInTheDocument();
+    expect(screen.queryByText("Second batch transcript")).not.toBeInTheDocument();
+
+    const toggleFirst = screen.getByRole("button", { name: "Show result of meeting.mp3" });
+    expect(toggleFirst).toHaveAttribute("aria-expanded", "false");
+
+    fireEvent.click(toggleFirst);
+    expect(screen.getByText("First batch transcript")).toBeInTheDocument();
+    expect(screen.queryByText("Second batch transcript")).not.toBeInTheDocument();
+  });
+
+  it("applies defaultOpen and collapsible toggle to partial-issue completed cards", () => {
+    useFileTranscriptionStore.setState({
+      items: [
+        item(MEETING, {
+          status: "done",
+          result: {
+            id: "partial-batch-1",
+            text: "Partial batch text",
+            word_count: 3,
+            duration_ms: 4000,
+            stt_issue: { count: 1, total: 2, reason: "corrupt frame" },
+            llm_issue: null,
+          },
+        }),
+        item(LECTURE),
+      ],
+    });
+
+    render(<FileTranscriptionPanel />);
+
+    expect(screen.getByText("Partial STT")).toBeInTheDocument();
+    expect(screen.queryByText("Partial batch text")).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    const toggle = screen.getByRole("button", { name: "Show result of meeting.mp3" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+
+    fireEvent.click(toggle);
+    expect(screen.getByText("Partial batch text")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Hide result of meeting.mp3" }));
+    expect(screen.queryByText("Partial batch text")).not.toBeInTheDocument();
+  });
 });

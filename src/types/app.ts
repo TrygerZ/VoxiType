@@ -26,6 +26,14 @@ export interface TranscriptionEntry {
   app_context?: string | null;
 }
 
+export interface HistoryFilter {
+  mode?: string | null;
+  source_lang?: string | null;
+  pinned_only?: boolean | null;
+  limit?: number | null;
+  offset?: number | null;
+}
+
 export interface DictionaryEntry {
   id: string;
   word: string;
