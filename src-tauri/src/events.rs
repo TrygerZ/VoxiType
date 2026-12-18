@@ -57,6 +57,11 @@ pub struct ThemeChanged {
     pub theme: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct LanguageChanged {
+    pub language: String,
+}
+
 pub fn emit_file_transcription_progress<R: Runtime>(
     app: &AppHandle<R>,
     progress: crate::pipeline::file_job::Progress,
@@ -151,5 +156,16 @@ pub fn emit_theme_changed<R: Runtime>(app: &AppHandle<R>, theme: &str) {
         },
     ) {
         tracing::warn!("Failed to emit theme_changed: {e}");
+    }
+}
+
+pub fn emit_language_changed<R: Runtime>(app: &AppHandle<R>, language: &str) {
+    if let Err(e) = app.emit(
+        "language_changed",
+        LanguageChanged {
+            language: language.to_string(),
+        },
+    ) {
+        tracing::warn!("Failed to emit language_changed: {e}");
     }
 }

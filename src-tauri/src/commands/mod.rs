@@ -25,6 +25,9 @@ pub use settings::*;
 pub use snippets::*;
 pub use stats::*;
 
+#[cfg(test)]
+mod settings_runtime_tests;
+
 use crate::error::AppError;
 
 /// Max length of an identifier-like IPC field (language, category, mode,

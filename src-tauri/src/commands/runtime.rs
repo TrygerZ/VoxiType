@@ -359,17 +359,33 @@ pub fn build_llm_from_settings(
     LlmFactory::create(kind, ollama, groq, RuleBasedConfig::default())
 }
 
+const DEFAULT_OLLAMA_MODEL: &str = "qwen2.5:3b";
+const DEFAULT_GROQ_LLM_MODEL: &str = "llama-3.1-8b-instant";
+
 /// Ollama and Groq LLM configs with the user's model and API key.
 pub fn llm_configs_from_settings(
     state: &AppStateInner,
     settings: &SettingsSnapshot,
 ) -> (OllamaConfig, GroqLlmConfig) {
+    let raw_model = settings.string("llm_model", DEFAULT_OLLAMA_MODEL);
+    let trimmed = raw_model.trim();
+    let ollama_model = if trimmed.is_empty() {
+        DEFAULT_OLLAMA_MODEL.to_string()
+    } else {
+        trimmed.to_string()
+    };
+    let groq_model = if trimmed.is_empty() || trimmed == DEFAULT_OLLAMA_MODEL {
+        DEFAULT_GROQ_LLM_MODEL.to_string()
+    } else {
+        trimmed.to_string()
+    };
     let ollama = OllamaConfig {
-        model: settings.string("llm_model", "qwen2.5:3b"),
+        model: ollama_model,
         ..Default::default()
     };
     let groq = GroqLlmConfig {
         api_key: decrypted_api_key_from_settings(state, settings).unwrap_or_default(),
+        model: groq_model,
         ..Default::default()
     };
     (ollama, groq)
@@ -424,6 +440,14 @@ pub fn active_mode(db: &Database, active_app: Option<&str>) -> LlmMode {
     active_mode_from_settings(db, &settings, active_app)
 }
 
+fn resolve_dictation_mode(mode_id: &str) -> LlmMode {
+    if mode_id.trim().eq_ignore_ascii_case("file") {
+        LlmMode::Dictation
+    } else {
+        LlmMode::from_id(mode_id)
+    }
+}
+
 pub fn active_mode_from_settings(
     db: &Database,
     settings: &SettingsSnapshot,
@@ -434,11 +458,11 @@ pub fn active_mode_from_settings(
         if let Some(proc) = active_app {
             if let Ok(Some(mode_id)) = crate::storage::PerAppModeRepository::new(db).mode_for(proc)
             {
-                return LlmMode::from_id(&mode_id);
+                return resolve_dictation_mode(&mode_id);
             }
         }
     }
-    LlmMode::from_id(&settings.string("active_mode", "dictation"))
+    resolve_dictation_mode(&settings.string("active_mode", "dictation"))
 }
 
 pub fn sound_cues_enabled(db: &Database) -> bool {
@@ -464,6 +488,40 @@ pub fn csv_escape(s: &str) -> String {
         format!("'{body}")
     } else {
         body
+    }
+}
+
+pub(crate) fn build_dictation_history_entry(
+    id: String,
+    out: &batch::BatchOutcome,
+    mode_id: String,
+    stt_name: String,
+    translate_target: Option<String>,
+    active_app: Option<String>,
+) -> TranscriptionEntry {
+    let word_count = out.formatted_text.split_whitespace().count() as i64;
+    let character_count = out.formatted_text.chars().count() as i64;
+    let target_lang = if out.translation_fell_back {
+        None
+    } else {
+        translate_target
+    };
+    TranscriptionEntry {
+        id,
+        created_at: String::new(),
+        text_raw: out.transcription.text.clone(),
+        text_formatted: out.formatted_text.clone(),
+        source_lang: out.transcription.language.clone(),
+        target_lang,
+        mode: mode_id,
+        stt_engine: stt_name,
+        stt_confidence: out.transcription.confidence,
+        llm_engine: Some(out.llm_engine.clone()),
+        duration_ms: Some(out.transcription.duration_ms as i64),
+        word_count,
+        character_count,
+        is_pinned: false,
+        app_context: active_app,
     }
 }
 
@@ -533,6 +591,8 @@ pub async fn process_audio<R: Runtime>(
     };
     let stt_config = build_stt_config_from_settings(&state.db, &settings);
 
+    let active_app = state.pipeline.active_app();
+
     // Command mode: transcribe first so we can intercept editing commands.
     let command_mode = settings.bool("command_mode", false);
     let mut precomputed = None;
@@ -571,7 +631,7 @@ pub async fn process_audio<R: Runtime>(
                         0,
                         // A command keystroke was executed successfully above.
                         true,
-                        None,
+                        active_app.as_deref(),
                     );
                     events::emit_state(&app, state.pipeline.state_tag());
                     crate::overlay::reset_idle_timer(&state);
@@ -588,7 +648,6 @@ pub async fn process_audio<R: Runtime>(
         Ok(l) => l,
         Err(e) => return fail_session(&app, &state.pipeline, session_generation, &e),
     };
-    let active_app = state.pipeline.active_app();
     let mode = active_mode_from_settings(&state.db, &settings, active_app.as_deref());
     let replacements = DictionaryRepository::new(&state.db)
         .get_replacements()
@@ -660,28 +719,19 @@ pub async fn process_audio<R: Runtime>(
     match outcome {
         Ok(out) => {
             let id = Uuid::new_v4().to_string();
-            let word_count = out.formatted_text.split_whitespace().count() as u32;
-            let entry = TranscriptionEntry {
-                id: id.clone(),
-                created_at: String::new(),
-                text_raw: out.transcription.text.clone(),
-                text_formatted: out.formatted_text.clone(),
-                source_lang: out.transcription.language.clone(),
-                target_lang: if translate_enabled && !out.translation_fell_back {
-                    Some(translate_target.clone())
-                } else {
-                    None
-                },
-                mode: mode_id,
-                stt_engine: stt_name,
-                stt_confidence: out.transcription.confidence,
-                llm_engine: Some(out.llm_engine.clone()),
-                duration_ms: Some(out.transcription.duration_ms as i64),
-                word_count: word_count as i64,
-                character_count: out.formatted_text.chars().count() as i64,
-                is_pinned: false,
-                app_context: None,
+            let translate_target_opt = if translate_enabled {
+                Some(translate_target)
+            } else {
+                None
             };
+            let entry = build_dictation_history_entry(
+                id.clone(),
+                &out,
+                mode_id,
+                stt_name,
+                translate_target_opt,
+                active_app.clone(),
+            );
             if let Err(e) = HistoryRepository::new(&state.db).insert(&entry) {
                 tracing::error!("Failed to insert transcription into history: {e}");
             }
@@ -691,7 +741,7 @@ pub async fn process_audio<R: Runtime>(
                 let stt_kind = engine_kind(&entry.stt_engine);
                 let llm_kind = engine_kind(entry.llm_engine.as_deref().unwrap_or(""));
                 let _ = crate::storage::StatsRepository::new(&state.db).record_transcription(
-                    word_count as i64,
+                    entry.word_count,
                     out.transcription.duration_ms as i64,
                     stt_kind,
                     llm_kind,
@@ -705,7 +755,7 @@ pub async fn process_audio<R: Runtime>(
                 &app,
                 &id,
                 &out.formatted_text,
-                word_count,
+                entry.word_count as u32,
                 out.transcription.duration_ms as i64,
                 out.inject.success,
                 active_app.as_deref(),

@@ -81,6 +81,11 @@ pub fn update_setting<R: Runtime>(
             crate::events::emit_theme_changed(&app, theme_str);
         }
     }
+    if key == "language" {
+        if let Some(lang_str) = value.as_str() {
+            crate::events::emit_language_changed(&app, lang_str);
+        }
+    }
     if key == "floating_widget_auto_hide_seconds" {
         crate::overlay::reset_idle_timer_and_reconcile(&app);
     }
@@ -177,7 +182,10 @@ const ONBOARDING_RESUME_STEPS: &[&str] = &[
 /// Validate a setting value at the write boundary. Enum-valued keys are
 /// checked against their known sets so garbage can never persist and degrade
 /// silently at read time (M-6); every value is length-capped (M-13).
-fn validate_setting_value(key: &str, value: &Value) -> std::result::Result<(), AppError> {
+pub(crate) fn validate_setting_value(
+    key: &str,
+    value: &Value,
+) -> std::result::Result<(), AppError> {
     let serialized = serde_json::to_string(value)?;
     if serialized.len() > MAX_SETTING_JSON_BYTES {
         return Err(AppError::invalid_input(format!(
@@ -195,12 +203,21 @@ fn validate_setting_value(key: &str, value: &Value) -> std::result::Result<(), A
         "stt_language" => validate_language_or_auto(key, value),
         "translation_target" => validate_language_code(key, value),
         "active_mode" => validate_active_mode(value),
-        "mic_device" | "stt_model" | "llm_model" => {
-            validate_string_len(key, value, MAX_SETTING_STRING_LEN)
+        "mic_device" | "stt_model" => {
+            validate_string_len(key, value, MAX_SETTING_STRING_LEN)?;
+            Ok(())
         }
+        "llm_model" => validate_non_empty_string_len(key, value, MAX_SETTING_STRING_LEN),
         "floating_widget_auto_hide_seconds" => validate_auto_hide_seconds(value).map(|_| ()),
         "whisper_cpp_threads" => validate_whisper_threads(value),
-        "auto_start" | "auto_update" => validate_bool(key, value),
+        "onboarding_completed"
+        | "sound_cues"
+        | "command_mode"
+        | "telemetry"
+        | "per_app_mode"
+        | "translation_enabled"
+        | "auto_start"
+        | "auto_update" => validate_bool(key, value),
         _ => Ok(()),
     }
 }
@@ -289,36 +306,67 @@ fn validate_language_code(key: &str, value: &Value) -> std::result::Result<(), A
     Ok(())
 }
 
+/// Validate a mode id for `active_mode` or `per_app_modes`.
+/// Custom mode ids are allowed, but bounded, non-empty, free of control
+/// characters, and must not collide with the reserved `"file"` history mode.
+pub(crate) fn validate_mode_id(field: &str, mode_id: &str) -> std::result::Result<(), AppError> {
+    let trimmed = mode_id.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::invalid_input(format!(
+            "{field} must not be empty"
+        )));
+    }
+    if trimmed.eq_ignore_ascii_case("file") {
+        return Err(AppError::invalid_input(format!(
+            "{field} cannot use reserved mode 'file'"
+        )));
+    }
+    if mode_id.chars().count() > MAX_ACTIVE_MODE_LEN {
+        return Err(AppError::invalid_input(format!(
+            "{field} exceeds {MAX_ACTIVE_MODE_LEN} characters"
+        )));
+    }
+    if mode_id.chars().any(char::is_control) {
+        return Err(AppError::invalid_input(format!(
+            "{field} must not contain control characters"
+        )));
+    }
+    Ok(())
+}
+
 /// Custom mode ids are allowed, but bounded and free of control characters.
 fn validate_active_mode(value: &Value) -> std::result::Result<(), AppError> {
     let s = value
         .as_str()
         .ok_or_else(|| AppError::invalid_input("Setting 'active_mode' must be a string"))?;
-    if s.trim().is_empty() {
-        return Err(AppError::invalid_input(
-            "Setting 'active_mode' must not be empty",
-        ));
-    }
-    if s.chars().count() > MAX_ACTIVE_MODE_LEN {
-        return Err(AppError::invalid_input(format!(
-            "Setting 'active_mode' exceeds {MAX_ACTIVE_MODE_LEN} characters"
-        )));
-    }
-    if s.chars().any(char::is_control) {
-        return Err(AppError::invalid_input(
-            "Setting 'active_mode' must not contain control characters",
-        ));
-    }
-    Ok(())
+    validate_mode_id("Setting 'active_mode'", s)
 }
 
-fn validate_string_len(key: &str, value: &Value, max: usize) -> std::result::Result<(), AppError> {
+fn validate_string_len<'a>(
+    key: &str,
+    value: &'a Value,
+    max: usize,
+) -> std::result::Result<&'a str, AppError> {
     let s = value
         .as_str()
         .ok_or_else(|| AppError::invalid_input(format!("Setting '{key}' must be a string")))?;
     if s.chars().count() > max {
         return Err(AppError::invalid_input(format!(
             "Setting '{key}' exceeds {max} characters"
+        )));
+    }
+    Ok(s)
+}
+
+fn validate_non_empty_string_len(
+    key: &str,
+    value: &Value,
+    max: usize,
+) -> std::result::Result<(), AppError> {
+    let s = validate_string_len(key, value, max)?;
+    if s.trim().is_empty() {
+        return Err(AppError::invalid_input(format!(
+            "Setting '{key}' must not be empty"
         )));
     }
     Ok(())

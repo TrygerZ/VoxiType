@@ -13,24 +13,27 @@ pub fn get_per_app_modes(
     PerAppModeRepository::new(&state.db).get_all()
 }
 
-#[tauri::command]
-pub fn set_per_app_mode(
-    state: State<'_, AppStateInner>,
-    mapping: crate::storage::PerAppMode,
+pub(crate) fn validate_per_app_mode(
+    mapping: &crate::storage::PerAppMode,
 ) -> std::result::Result<(), AppError> {
+    super::check_non_empty("per-app process name", &mapping.app_process_name)?;
     super::check_len(
         "per-app process name",
         &mapping.app_process_name,
         super::MAX_IDENTIFIER_LEN,
     )?;
-    super::check_len(
-        "per-app mode id",
-        &mapping.mode_id,
-        super::MAX_IDENTIFIER_LEN,
-    )?;
     if let Some(name) = mapping.app_display_name.as_deref() {
         super::check_len("per-app display name", name, super::MAX_IDENTIFIER_LEN)?;
     }
+    super::settings::validate_mode_id("per-app mode id", &mapping.mode_id)
+}
+
+#[tauri::command]
+pub fn set_per_app_mode(
+    state: State<'_, AppStateInner>,
+    mapping: crate::storage::PerAppMode,
+) -> std::result::Result<(), AppError> {
+    validate_per_app_mode(&mapping)?;
     PerAppModeRepository::new(&state.db).upsert(&mapping)
 }
 
