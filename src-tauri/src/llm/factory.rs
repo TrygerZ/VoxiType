@@ -4,11 +4,16 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
+use super::anthropic::AnthropicLlm;
 use super::fallback::FallbackFormatter;
 use super::groq_llm::GroqLlmFormatter;
 use super::ollama::OllamaFormatter;
+use super::openai_compat::OpenAiCompatibleLlm;
 use super::rule_based::RuleBasedFormatter;
-use super::types::{GroqLlmConfig, LlmEngineKind, OllamaConfig, RuleBasedConfig};
+use super::types::{
+    AnthropicLlmConfig, GroqLlmConfig, LlmEngineKind, OllamaConfig, OpenAiCompatLlmConfig,
+    RuleBasedConfig,
+};
 use super::LlmFormatter;
 use crate::error::Result;
 
@@ -55,6 +60,14 @@ impl LlmFactory {
 
     pub fn groq(config: GroqLlmConfig) -> Result<Arc<dyn LlmFormatter>> {
         Ok(Arc::new(GroqLlmFormatter::new(config)?))
+    }
+
+    pub fn openai_compatible(config: OpenAiCompatLlmConfig) -> Result<Arc<dyn LlmFormatter>> {
+        Ok(Arc::new(OpenAiCompatibleLlm::new(config)?))
+    }
+
+    pub fn anthropic(config: AnthropicLlmConfig) -> Result<Arc<dyn LlmFormatter>> {
+        Ok(Arc::new(AnthropicLlm::new(config)?))
     }
 
     /// Build a formatter for the selected engine.
