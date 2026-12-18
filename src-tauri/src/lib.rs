@@ -27,6 +27,8 @@ pub mod util;
 
 #[cfg(test)]
 mod v090_u21_tests;
+#[cfg(test)]
+mod v090_u22_tests;
 
 use std::collections::HashMap;
 use std::path::PathBuf;

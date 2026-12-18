@@ -118,7 +118,7 @@ impl GroqSttEngine {
 
         let whisper_lang = normalize_language(parsed.language.as_deref());
         let text = parsed.text.trim().to_string();
-        let language = reconcile_language(&text, &whisper_lang);
+        let language = resolve_detected_language(&text, &whisper_lang, &config.language);
         Ok(TranscriptionResult {
             text,
             confidence,
@@ -213,7 +213,7 @@ pub const ID_VERIFICATION_CONFIDENCE_THRESHOLD: f32 = 0.75;
 ///
 /// An unknown confidence (`None`) must not silently disable verification, so it
 /// is treated as "needs checking".
-pub fn should_verify_id_transcription(config_language: &str, first: &TranscriptionResult) -> bool {
+fn should_verify_id_transcription(config_language: &str, first: &TranscriptionResult) -> bool {
     config_language == "auto"
         && first.language == "id"
         && first
@@ -328,15 +328,76 @@ const ID_LANGUAGE_MARKERS: &[&str] = &[
     " masih ", " sangat ",
 ];
 
-/// Map Whisper's verbose language names to ISO codes used internally.
-fn normalize_language(lang: Option<&str>) -> String {
-    match lang.map(|l| l.to_lowercase()) {
-        Some(l) if l == "indonesian" || l == "id" => "id".to_string(),
-        Some(l) if l == "english" || l == "en" => "en".to_string(),
-        Some(l) if l.trim().is_empty() => "unknown".to_string(),
-        Some(l) => l,
-        None => "unknown".to_string(),
+const WHISPER_LANGUAGE_CODES: &[(&str, &str)] = &[
+    ("id", "indonesian"),
+    ("en", "english"),
+    ("ms", "malay"),
+    ("zh", "chinese"),
+    ("ja", "japanese"),
+    ("ko", "korean"),
+    ("es", "spanish"),
+    ("fr", "french"),
+    ("de", "german"),
+    ("pt", "portuguese"),
+    ("it", "italian"),
+    ("nl", "dutch"),
+    ("ru", "russian"),
+    ("ar", "arabic"),
+    ("hi", "hindi"),
+    ("th", "thai"),
+    ("vi", "vietnamese"),
+    ("tl", "tagalog"),
+    ("tr", "turkish"),
+    ("pl", "polish"),
+    ("uk", "ukrainian"),
+    ("sv", "swedish"),
+    ("da", "danish"),
+    ("no", "norwegian"),
+    ("fi", "finnish"),
+    ("cs", "czech"),
+    ("el", "greek"),
+    ("he", "hebrew"),
+    ("ro", "romanian"),
+    ("hu", "hungarian"),
+];
+
+/// Map Whisper's verbose language names to ISO 639-1 codes used internally.
+pub(crate) fn normalize_language(lang: Option<&str>) -> String {
+    let Some(trimmed) = lang.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "unknown".to_string();
+    };
+    if trimmed.eq_ignore_ascii_case("mandarin") {
+        return "zh".to_string();
     }
+    if let Some(&(code, _)) = WHISPER_LANGUAGE_CODES.iter().find(|&&(code, name)| {
+        trimmed.eq_ignore_ascii_case(code) || trimmed.eq_ignore_ascii_case(name)
+    }) {
+        return code.to_string();
+    }
+    trimmed.to_ascii_lowercase()
+}
+
+/// Resolve the final detected language, bypassing EN/ID heuristics for non-EN/ID languages.
+pub(crate) fn resolve_detected_language(
+    text: &str,
+    whisper_lang: &str,
+    requested_lang: &str,
+) -> String {
+    let is_explicit_non_en_id = !requested_lang.is_empty()
+        && requested_lang != "auto"
+        && requested_lang != "en"
+        && requested_lang != "id";
+    if is_explicit_non_en_id {
+        return if whisper_lang == "unknown" {
+            requested_lang.to_string()
+        } else {
+            whisper_lang.to_string()
+        };
+    }
+    if !matches!(whisper_lang, "en" | "id" | "unknown") {
+        return whisper_lang.to_string();
+    }
+    reconcile_language(text, whisper_lang)
 }
 
 /// Cross-check Whisper's detected language against the transcribed text.
