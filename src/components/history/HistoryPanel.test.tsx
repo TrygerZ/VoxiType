@@ -35,6 +35,8 @@ describe("HistoryPanel load more", () => {
       loading: false,
       error: null,
       query: "",
+      modeFilter: "",
+      pinnedOnly: false,
       hasMore: false,
     });
   });
@@ -108,6 +110,8 @@ describe("HistoryPanel split editorial reader", () => {
       loading: false,
       error: null,
       query: "",
+      modeFilter: "",
+      pinnedOnly: false,
       hasMore: false,
     });
   });
@@ -128,17 +132,60 @@ describe("HistoryPanel split editorial reader", () => {
     expect(screen.getAllByText("Second formatted transcript.").length).toBeGreaterThanOrEqual(2);
   });
 
-  it("filters between All and Pinned entries", async () => {
+  it("filters between All and Pinned entries via backend getHistory", async () => {
     const user = userEvent.setup();
+    vi.mocked(tauri.getHistory).mockImplementation(async (filter) =>
+      filter?.pinned_only ? [itemA] : [itemA, itemB],
+    );
     render(<HistoryPanel />);
 
     expect(await screen.findByText(/Second formatted transcript/)).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Pinned" }));
+    expect(tauri.getHistory).toHaveBeenLastCalledWith({
+      limit: 100,
+      offset: 0,
+      pinned_only: true,
+    });
     expect(screen.queryByText(/Second formatted transcript/)).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "All" }));
-    expect(screen.getByText(/Second formatted transcript/)).toBeInTheDocument();
+    expect(tauri.getHistory).toHaveBeenLastCalledWith({
+      limit: 100,
+      offset: 0,
+    });
+    expect(await screen.findByText(/Second formatted transcript/)).toBeInTheDocument();
+  });
+
+  it("filters by mode via backend getHistory and resets filters from empty state", async () => {
+    const user = userEvent.setup();
+    vi.mocked(tauri.getHistory).mockImplementation(async (filter) =>
+      filter?.mode === "file" ? [] : [itemA, itemB],
+    );
+    render(<HistoryPanel />);
+
+    await screen.findByText(/Second formatted transcript/);
+
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: t("history.mode_filter") }),
+      "file",
+    );
+    expect(tauri.getHistory).toHaveBeenLastCalledWith({
+      limit: 100,
+      offset: 0,
+      mode: "file",
+    });
+
+    const clearBtn = await screen.findByRole("button", {
+      name: t("history.clear_search"),
+    });
+    await user.click(clearBtn);
+
+    expect(tauri.getHistory).toHaveBeenLastCalledWith({
+      limit: 100,
+      offset: 0,
+    });
+    expect(await screen.findByText(/Second formatted transcript/)).toBeInTheDocument();
   });
 
   it("executes Copy, Re-inject, Pin, and Delete actions from the Editorial Reader", async () => {

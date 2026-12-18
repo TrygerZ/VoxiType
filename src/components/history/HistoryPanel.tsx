@@ -296,16 +296,19 @@ export function HistoryPanel() {
   const loading = useHistoryStore((s) => s.loading);
   const error = useHistoryStore((s) => s.error);
   const query = useHistoryStore((s) => s.query);
+  const modeFilter = useHistoryStore((s) => s.modeFilter);
+  const pinnedOnly = useHistoryStore((s) => s.pinnedOnly);
   const load = useHistoryStore((s) => s.load);
   const loadMore = useHistoryStore((s) => s.loadMore);
   const hasMore = useHistoryStore((s) => s.hasMore);
   const search = useHistoryStore((s) => s.search);
+  const setModeFilter = useHistoryStore((s) => s.setModeFilter);
+  const setPinnedOnly = useHistoryStore((s) => s.setPinnedOnly);
+  const resetFilters = useHistoryStore((s) => s.resetFilters);
   const remove = useHistoryStore((s) => s.remove);
   const clear = useHistoryStore((s) => s.clear);
   const togglePin = useHistoryStore((s) => s.togglePin);
 
-  const [modeFilter, setModeFilter] = useState("");
-  const [pinnedOnly, setPinnedOnly] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [readerTab, setReaderTab] = useState<ReaderTab>("formatted");
   const [copied, setCopied] = useState<string | null>(null);
@@ -361,14 +364,9 @@ export function HistoryPanel() {
     }, COPY_FEEDBACK_MS);
   };
 
-  const filtered = items.filter((item) => {
-    if (modeFilter && item.mode !== modeFilter) return false;
-    if (pinnedOnly && !item.is_pinned) return false;
-    return true;
-  });
-
+  const hasActiveFilter = Boolean(query.trim() || modeFilter || pinnedOnly);
   const selected =
-    filtered.find((item) => item.id === selectedId) ?? filtered[0] ?? null;
+    items.find((item) => item.id === selectedId) ?? items[0] ?? null;
 
   return (
     <div className="mx-auto flex min-h-full md:h-full w-full max-w-5xl flex-col gap-4 sm:gap-5 px-4 sm:px-6 lg:px-8 pt-5 sm:pt-7 pb-24 vx-panel-reveal">
@@ -438,8 +436,8 @@ export function HistoryPanel() {
         modeFilter={modeFilter}
         pinnedOnly={pinnedOnly}
         onSearch={(q) => void search(q)}
-        onModeChange={setModeFilter}
-        onPinnedChange={setPinnedOnly}
+        onModeChange={(mode) => void setModeFilter(mode)}
+        onPinnedChange={(pinned) => void setPinnedOnly(pinned)}
       />
 
       {loading && items.length === 0 ? (
@@ -458,10 +456,10 @@ export function HistoryPanel() {
             {t("error.retry")}
           </Button>
         </div>
-      ) : filtered.length === 0 ? (
+      ) : items.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 py-20 text-center">
           <HistoryIcon className="h-10 w-10 text-vx-text-muted opacity-40" />
-          {items.length === 0 ? (
+          {!hasActiveFilter ? (
             <p className="text-sm text-vx-text-muted">{t("history.empty")}</p>
           ) : (
             <>
@@ -470,14 +468,7 @@ export function HistoryPanel() {
                   ? t("history.no_results", { query })
                   : t("history.no_results_mode")}
               </p>
-              <Button
-                size="sm"
-                onClick={() => {
-                  setModeFilter("");
-                  setPinnedOnly(false);
-                  void search("");
-                }}
-              >
+              <Button size="sm" onClick={() => void resetFilters()}>
                 {t("history.clear_search")}
               </Button>
             </>
@@ -485,8 +476,12 @@ export function HistoryPanel() {
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-[minmax(240px,0.42fr)_minmax(0,0.58fr)] lg:grid-cols-[minmax(0,0.44fr)_minmax(0,0.56fr)] flex-1 min-h-0">
-          <div className="flex flex-col gap-2 overflow-y-auto pr-1 max-h-[220px] md:max-h-none">
-            {filtered.map((item) => (
+          <div
+            className={`flex flex-col gap-2 overflow-y-auto pr-1 max-h-[220px] md:max-h-none transition-opacity ${
+              loading ? "opacity-70" : ""
+            }`}
+          >
+            {items.map((item) => (
               <HistoryEntryCard
                 key={item.id}
                 t={t}
@@ -495,7 +490,7 @@ export function HistoryPanel() {
                 onSelect={() => setSelectedId(item.id)}
               />
             ))}
-            {!query && hasMore && (
+            {hasMore && (
               <div className="flex justify-center pt-2">
                 <Button
                   size="sm"

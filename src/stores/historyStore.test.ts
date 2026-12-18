@@ -26,6 +26,8 @@ describe("historyStore", () => {
       loading: false,
       error: null,
       query: "",
+      modeFilter: "",
+      pinnedOnly: false,
       hasMore: false,
     });
   });
@@ -92,7 +94,10 @@ describe("historyStore", () => {
 
     await useHistoryStore.getState().load();
 
-    expect(tauri.searchHistory).toHaveBeenCalledWith("meeting");
+    expect(tauri.searchHistory).toHaveBeenCalledWith("meeting", {
+      limit: 100,
+      offset: 0,
+    });
     expect(tauri.getHistory).not.toHaveBeenCalled();
     const state = useHistoryStore.getState();
     expect(state.items).toEqual(searchItems);
@@ -403,5 +408,110 @@ describe("historyStore", () => {
     expect(state.items).toEqual([freshItem]);
     expect(state.error).toBeNull();
     expect(state.loading).toBe(false);
+  });
+
+  it("passes mode and pinned_only filters to getHistory and searchHistory", async () => {
+    const emailItem = createMockItem("h-email", "email body");
+    vi.mocked(tauri.getHistory).mockResolvedValueOnce([emailItem]);
+
+    await useHistoryStore.getState().setModeFilter("email");
+
+    expect(tauri.getHistory).toHaveBeenCalledWith({
+      limit: 100,
+      offset: 0,
+      mode: "email",
+    });
+
+    vi.mocked(tauri.getHistory).mockResolvedValueOnce([emailItem]);
+    await useHistoryStore.getState().setPinnedOnly(true);
+
+    expect(tauri.getHistory).toHaveBeenLastCalledWith({
+      limit: 100,
+      offset: 0,
+      mode: "email",
+      pinned_only: true,
+    });
+
+    vi.mocked(tauri.searchHistory).mockResolvedValueOnce([emailItem]);
+    useHistoryStore.setState({ query: "invoice" });
+    await useHistoryStore.getState().load();
+
+    expect(tauri.searchHistory).toHaveBeenCalledWith("invoice", {
+      limit: 100,
+      offset: 0,
+      mode: "email",
+      pinned_only: true,
+    });
+  });
+
+  it("loadMore preserves active mode and pinned filters for both list and search", async () => {
+    const firstPage = Array.from({ length: 100 }, (_, i) =>
+      createMockItem(`h${i}`, `item ${i}`),
+    );
+    const secondPage = [createMockItem("h100", "next page")];
+
+    useHistoryStore.setState({ modeFilter: "message", pinnedOnly: true });
+    vi.mocked(tauri.getHistory)
+      .mockResolvedValueOnce(firstPage)
+      .mockResolvedValueOnce(secondPage);
+
+    await useHistoryStore.getState().load();
+    await useHistoryStore.getState().loadMore();
+
+    expect(tauri.getHistory).toHaveBeenLastCalledWith({
+      limit: 100,
+      offset: 100,
+      mode: "message",
+      pinned_only: true,
+    });
+
+    useHistoryStore.setState({ query: "report", items: [], hasMore: false });
+    vi.mocked(tauri.searchHistory)
+      .mockResolvedValueOnce(firstPage)
+      .mockResolvedValueOnce(secondPage);
+
+    await useHistoryStore.getState().load();
+    await useHistoryStore.getState().loadMore();
+
+    expect(tauri.searchHistory).toHaveBeenLastCalledWith("report", {
+      limit: 100,
+      offset: 100,
+      mode: "message",
+      pinned_only: true,
+    });
+    expect(useHistoryStore.getState().items).toHaveLength(101);
+  });
+
+  it("resetFilters clears query, modeFilter, and pinnedOnly and fetches unfiltered history", async () => {
+    const allItems = [createMockItem("h1", "reset item")];
+    useHistoryStore.setState({
+      query: "meeting",
+      modeFilter: "email",
+      pinnedOnly: true,
+    });
+    vi.mocked(tauri.getHistory).mockResolvedValueOnce(allItems);
+
+    await useHistoryStore.getState().resetFilters();
+
+    expect(tauri.getHistory).toHaveBeenCalledWith({ limit: 100, offset: 0 });
+    const state = useHistoryStore.getState();
+    expect(state.query).toBe("");
+    expect(state.modeFilter).toBe("");
+    expect(state.pinnedOnly).toBe(false);
+    expect(state.items).toEqual(allItems);
+  });
+
+  it("removes unpinned item from items when pinnedOnly filter is active", async () => {
+    const pinnedA = { ...createMockItem("h1", "first"), is_pinned: true };
+    const pinnedB = { ...createMockItem("h2", "second"), is_pinned: true };
+    useHistoryStore.setState({
+      items: [pinnedA, pinnedB],
+      pinnedOnly: true,
+    });
+    vi.mocked(tauri.pinHistory).mockResolvedValueOnce(undefined);
+
+    await useHistoryStore.getState().togglePin("h1", false);
+
+    expect(useHistoryStore.getState().items).toEqual([pinnedB]);
   });
 });
