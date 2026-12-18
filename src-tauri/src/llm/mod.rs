@@ -3,27 +3,19 @@
 //! - [`rule_based::RuleBasedFormatter`] - regex fallback, always available.
 //! - [`openai_compat::OpenAiCompatibleLlm`] - unified OpenAI-compatible HTTP client.
 //! - [`anthropic::AnthropicLlm`] - Anthropic Messages API client.
-//! - [`ollama::OllamaFormatter`] - legacy local Ollama HTTP (removed in U2.5).
-//! - [`groq_llm::GroqLlmFormatter`] - legacy Groq cloud HTTP (removed in U2.5).
 
 pub mod anthropic;
 pub mod factory;
 pub mod fallback;
-pub mod groq_llm;
-pub mod ollama;
 pub mod openai_compat;
 pub mod prompts;
 pub mod rule_based;
 pub mod types;
 
-#[cfg(test)]
-mod groq_llm_tests;
-
 pub use factory::LlmFactory;
 pub use fallback::FallbackFormatter;
 pub use types::{
-    AnthropicLlmConfig, GroqLlmConfig, LlmEngineKind, LlmMode, OllamaConfig, OpenAiCompatLlmConfig,
-    RuleBasedConfig,
+    AnthropicLlmConfig, LlmEngineKind, LlmMode, OpenAiCompatLlmConfig, RuleBasedConfig,
 };
 
 use std::time::Duration;

@@ -41,18 +41,17 @@ impl SttFactory {
     pub fn create(
         kind: SttEngineKind,
         groq: GroqSttConfig,
+        elevenlabs: ElevenLabsSttConfig,
+        deepgram: DeepgramSttConfig,
+        openai: OpenAiSttConfig,
         whisper_cpp: WhisperCppConfig,
     ) -> Result<Arc<dyn SttEngine>> {
         match kind {
             SttEngineKind::Groq => Self::groq(groq),
+            SttEngineKind::ElevenLabs => Self::elevenlabs(elevenlabs),
+            SttEngineKind::Deepgram => Self::deepgram(deepgram),
+            SttEngineKind::OpenAi | SttEngineKind::CustomOpenAi => Self::openai(openai),
             SttEngineKind::WhisperCpp => Ok(Self::whisper_cpp(whisper_cpp)),
-            SttEngineKind::ElevenLabs
-            | SttEngineKind::Deepgram
-            | SttEngineKind::OpenAi
-            | SttEngineKind::CustomOpenAi => Err(crate::error::AppError::invalid_input(format!(
-                "STT engine {:?} is not yet wired into SttFactory::create",
-                kind
-            ))),
         }
     }
 }

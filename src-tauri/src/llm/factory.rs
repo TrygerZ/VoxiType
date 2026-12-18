@@ -6,14 +6,9 @@ use async_trait::async_trait;
 
 use super::anthropic::AnthropicLlm;
 use super::fallback::FallbackFormatter;
-use super::groq_llm::GroqLlmFormatter;
-use super::ollama::OllamaFormatter;
 use super::openai_compat::OpenAiCompatibleLlm;
 use super::rule_based::RuleBasedFormatter;
-use super::types::{
-    AnthropicLlmConfig, GroqLlmConfig, LlmEngineKind, OllamaConfig, OpenAiCompatLlmConfig,
-    RuleBasedConfig,
-};
+use super::types::{AnthropicLlmConfig, LlmEngineKind, OpenAiCompatLlmConfig, RuleBasedConfig};
 use super::LlmFormatter;
 use crate::error::Result;
 
@@ -54,14 +49,6 @@ impl LlmFactory {
         Arc::new(RuleBasedFormatter::new(config))
     }
 
-    pub fn ollama(config: OllamaConfig) -> Result<Arc<dyn LlmFormatter>> {
-        Ok(Arc::new(OllamaFormatter::new(config)?))
-    }
-
-    pub fn groq(config: GroqLlmConfig) -> Result<Arc<dyn LlmFormatter>> {
-        Ok(Arc::new(GroqLlmFormatter::new(config)?))
-    }
-
     pub fn openai_compatible(config: OpenAiCompatLlmConfig) -> Result<Arc<dyn LlmFormatter>> {
         Ok(Arc::new(OpenAiCompatibleLlm::new(config)?))
     }
@@ -72,33 +59,26 @@ impl LlmFactory {
 
     /// Build a formatter for the selected engine.
     ///
-    /// `Off` leaves STT text unchanged. Network/local engines (Ollama,
-    /// Groq) are wrapped so that any failure (server down, bad key, network)
-    /// transparently falls back to the rule-based cleaner — the pipeline always
-    /// produces usable output.
+    /// `Off` leaves STT text unchanged. Network/local engines (OpenAI-compatible,
+    /// Anthropic) are wrapped so that any failure transparently falls back to
+    /// the rule-based cleaner - the pipeline always produces usable output.
     pub fn create(
         kind: LlmEngineKind,
-        ollama: OllamaConfig,
-        groq: GroqLlmConfig,
+        openai_compat: OpenAiCompatLlmConfig,
+        anthropic: AnthropicLlmConfig,
         rule_based: RuleBasedConfig,
     ) -> Result<Arc<dyn LlmFormatter>> {
         match kind {
             LlmEngineKind::Off => Ok(Self::off()),
             LlmEngineKind::RuleBased => Ok(Self::rule_based(rule_based)),
-            LlmEngineKind::Ollama => Ok(Arc::new(FallbackFormatter::new(
-                Self::ollama(ollama)?,
+            LlmEngineKind::OpenAiCompatible => Ok(Arc::new(FallbackFormatter::new(
+                Self::openai_compatible(openai_compat)?,
                 Self::rule_based(rule_based),
             ))),
-            LlmEngineKind::Groq => Ok(Arc::new(FallbackFormatter::new(
-                Self::groq(groq)?,
+            LlmEngineKind::Anthropic => Ok(Arc::new(FallbackFormatter::new(
+                Self::anthropic(anthropic)?,
                 Self::rule_based(rule_based),
             ))),
-            LlmEngineKind::OpenAiCompatible | LlmEngineKind::Anthropic => {
-                Err(crate::error::AppError::invalid_input(format!(
-                    "LLM engine {:?} is not yet wired into LlmFactory::create",
-                    kind
-                )))
-            }
         }
     }
 }
@@ -112,8 +92,8 @@ mod tests {
     async fn off_engine_leaves_text_unchanged() {
         let formatter = LlmFactory::create(
             LlmEngineKind::Off,
-            OllamaConfig::default(),
-            GroqLlmConfig::default(),
+            OpenAiCompatLlmConfig::default(),
+            AnthropicLlmConfig::default(),
             RuleBasedConfig::default(),
         )
         .unwrap();

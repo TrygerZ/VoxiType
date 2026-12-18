@@ -33,6 +33,8 @@ mod v090_u22_tests;
 mod v090_u23_tests;
 #[cfg(test)]
 mod v090_u24_tests;
+#[cfg(test)]
+mod v090_u25_tests;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -93,6 +95,7 @@ impl AppStateInner {
         }
 
         migrate_legacy_api_key(&db, &master_key)?;
+        migrate_legacy_llm_settings(&db)?;
         clear_seeded_whisper_binary_placeholder(&db)?;
 
         Ok(Self {
@@ -114,26 +117,82 @@ impl AppStateInner {
 const MAIN_WINDOW_LABEL: &str = "main";
 const FLOATING_WIDGET_LABEL: &str = "floating-widget";
 
-/// Upgrade-on-startup: re-encrypt a legacy plaintext `groq_api_key` in place.
+/// Upgrade-on-startup: re-encrypt any legacy plaintext API keys in place.
 ///
-/// Idempotent — no-ops when the key is absent, empty, or already carries the
+/// Idempotent - no-ops when a key is absent, empty, or already carries the
 /// `enc:v1:` prefix. Fails closed with an explicit error if re-encryption or
 /// persistence fails so unencrypted keys are never retained at rest.
 fn migrate_legacy_api_key(db: &Database, master_key: &[u8; 32]) -> error::Result<()> {
-    const API_KEY_SETTING: &str = "groq_api_key";
     let settings = SettingsManager::new(db);
-
-    let stored = settings.get::<String>(API_KEY_SETTING)?;
-    let Some(stored) = stored else {
-        return Ok(()); // Key never set — nothing to migrate.
-    };
-
-    if let Some(encrypted) = crypto::migrate_plaintext_key(&stored, master_key)? {
-        settings.set(API_KEY_SETTING, &encrypted)?;
-        tracing::info!("Migrated legacy plaintext {API_KEY_SETTING} to encrypted storage");
+    for &key_name in commands::ENCRYPTED_SETTING_KEYS {
+        let Some(stored) = settings.get::<String>(key_name)? else {
+            continue;
+        };
+        if let Some(encrypted) = crypto::migrate_plaintext_key(&stored, master_key)? {
+            settings.set(key_name, &encrypted)?;
+            tracing::info!("Migrated legacy plaintext {key_name} to encrypted storage");
+        }
     }
-
     Ok(())
+}
+
+const LEGACY_OLLAMA_MODEL: &str = "qwen2.5:3b";
+const DEFAULT_GROQ_LLM_MODEL: &str = "llama-3.1-8b-instant";
+
+fn migrate_legacy_ollama(settings: &SettingsManager<'_>) -> error::Result<()> {
+    let existing = settings
+        .get::<String>("llm_model")?
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let model = if existing.is_empty() {
+        LEGACY_OLLAMA_MODEL.to_string()
+    } else {
+        existing
+    };
+    let model_json = serde_json::to_string(&model)?;
+    settings.set_raw_batch(&[
+        ("llm_engine", "\"openai_compatible\""),
+        ("llm_provider", "\"local_ollama\""),
+        ("llm_base_url", "\"http://localhost:11434/v1\""),
+        ("llm_model", model_json.as_str()),
+    ])?;
+    tracing::info!("Migrated legacy llm_engine=ollama to openai_compatible (local_ollama)");
+    Ok(())
+}
+
+fn migrate_legacy_groq(settings: &SettingsManager<'_>) -> error::Result<()> {
+    let existing = settings
+        .get::<String>("llm_model")?
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let model = if existing.is_empty() || existing == LEGACY_OLLAMA_MODEL {
+        DEFAULT_GROQ_LLM_MODEL.to_string()
+    } else {
+        existing
+    };
+    let model_json = serde_json::to_string(&model)?;
+    settings.set_raw_batch(&[
+        ("llm_engine", "\"openai_compatible\""),
+        ("llm_provider", "\"groq\""),
+        ("llm_base_url", "\"https://api.groq.com/openai/v1\""),
+        ("llm_reuse_stt_key", "true"),
+        ("llm_model", model_json.as_str()),
+    ])?;
+    tracing::info!("Migrated legacy llm_engine=groq to openai_compatible (groq)");
+    Ok(())
+}
+
+/// Upgrade-on-startup: migrate legacy `llm_engine = "ollama"` or `"groq"` rows
+/// to the unified `openai_compatible` configuration idempotently.
+pub(crate) fn migrate_legacy_llm_settings(db: &Database) -> error::Result<()> {
+    let settings = SettingsManager::new(db);
+    match settings.get::<String>("llm_engine")?.as_deref() {
+        Some("ollama") => migrate_legacy_ollama(&settings),
+        Some("groq") => migrate_legacy_groq(&settings),
+        _ => Ok(()),
+    }
 }
 
 /// Legacy seeded placeholder for the whisper.cpp binary path.
@@ -437,7 +496,9 @@ pub fn run() {
             commands::get_data_directory,
             commands::restart_app,
             commands::test_groq_api,
-            commands::test_ollama,
+            commands::test_stt_provider,
+            commands::test_llm_provider,
+            commands::fetch_llm_models,
             commands::test_whisper_cpp,
             commands::get_usage_stats,
         ])

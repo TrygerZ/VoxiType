@@ -17,7 +17,8 @@ use super::misc::{
     PICKER_KIND_AUDIO_FILE,
 };
 use super::runtime::{
-    build_stt_config_for_language, build_stt_for_kind, llm_configs_from_settings, SettingsSnapshot,
+    build_stt_config_for_language_with_auto_all, build_stt_for_kind, llm_configs_from_settings,
+    validate_stt_setup_for_kind, SettingsSnapshot,
 };
 use crate::audio::file_decode::{too_long_error, AudioFile, ChunkSplitter};
 use crate::audio::TARGET_SAMPLE_RATE;
@@ -40,10 +41,9 @@ const CUT_SEARCH_SECS: usize = 5;
 /// quiet cut point in uniformly loud audio, before a force-cut.
 const CHUNK_EXTEND_SECS: usize = 5;
 pub const FILE_HISTORY_MODE: &str = "file";
-const SUPPORTED_LANGUAGES: [&str; 3] = ["auto", "id", "en"];
 /// A 180-word segment on a local 3B model can take well over the 30 s
 /// dictation timeout on CPU-only machines.
-const FILE_OLLAMA_TIMEOUT: Duration = Duration::from_secs(120);
+const FILE_LOCAL_LLM_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Tracks the single in-flight file job and the open file picker.
 #[derive(Default)]
@@ -364,18 +364,19 @@ fn build_file_formatter(
     settings: &SettingsSnapshot,
     kind: LlmEngineKind,
 ) -> Result<Arc<dyn LlmFormatter>> {
-    let (mut ollama, groq) = llm_configs_from_settings(state, settings);
-    ollama.request_timeout = FILE_OLLAMA_TIMEOUT;
     match kind {
-        LlmEngineKind::Ollama => LlmFactory::ollama(ollama),
-        LlmEngineKind::Groq => LlmFactory::groq(groq),
         LlmEngineKind::RuleBased => Ok(LlmFactory::rule_based(RuleBasedConfig::default())),
         LlmEngineKind::Off => Ok(LlmFactory::off()),
-        LlmEngineKind::OpenAiCompatible | LlmEngineKind::Anthropic => {
-            Err(AppError::invalid_input(format!(
-                "LLM engine {:?} is not yet wired into file transcription",
-                kind
-            )))
+        LlmEngineKind::OpenAiCompatible => {
+            let (mut openai, _) = llm_configs_from_settings(state, settings)?;
+            if openai.is_local {
+                openai.request_timeout = FILE_LOCAL_LLM_TIMEOUT;
+            }
+            LlmFactory::openai_compatible(openai)
+        }
+        LlmEngineKind::Anthropic => {
+            let (_, anthropic) = llm_configs_from_settings(state, settings)?;
+            LlmFactory::anthropic(anthropic)
         }
     }
 }
@@ -387,21 +388,37 @@ fn validate_request(
     state: &AppStateInner,
     settings: &SettingsSnapshot,
 ) -> Result<()> {
-    if !SUPPORTED_LANGUAGES.contains(&request.language.as_str()) {
-        return Err(AppError::invalid_input(format!(
-            "Unsupported language: {}",
-            request.language
-        )));
-    }
-    let groq_key_missing = || {
-        llm_configs_from_settings(state, settings)
-            .1
-            .api_key
-            .trim()
-            .is_empty()
-    };
-    if request.llm_engine == Some(LlmEngineKind::Groq) && groq_key_missing() {
-        return Err(AppError::llm_api_key_missing("Groq API key is not set"));
+    super::settings::validate_language_or_auto(
+        "language",
+        &serde_json::Value::String(request.language.clone()),
+    )?;
+    validate_stt_setup_for_kind(state, settings, request.stt_engine)?;
+    match request.llm_engine {
+        Some(LlmEngineKind::OpenAiCompatible) => {
+            let (openai, _) = llm_configs_from_settings(state, settings)?;
+            let validated_url = crate::util::validate_api_base_url(&openai.base_url)?;
+            if openai.model.trim().is_empty() {
+                return Err(AppError::invalid_input("LLM model cannot be empty"));
+            }
+            if !openai.is_local
+                && !crate::util::is_loopback_url(&validated_url)
+                && openai.api_key.trim().is_empty()
+            {
+                return Err(AppError::llm_api_key_missing("LLM API key is not set"));
+            }
+        }
+        Some(LlmEngineKind::Anthropic) => {
+            let (_, anthropic) = llm_configs_from_settings(state, settings)?;
+            if anthropic.model.trim().is_empty() {
+                return Err(AppError::invalid_input("Anthropic model cannot be empty"));
+            }
+            if anthropic.api_key.trim().is_empty() {
+                return Err(AppError::llm_api_key_missing(
+                    "Anthropic API key is not set",
+                ));
+            }
+        }
+        Some(LlmEngineKind::Off | LlmEngineKind::RuleBased) | None => {}
     }
     Ok(())
 }
@@ -419,7 +436,12 @@ async fn run_job<R: Runtime>(
         .llm_engine
         .map(|kind| build_file_formatter(state, &settings, kind))
         .transpose()?;
-    let stt_config = build_stt_config_for_language(&state.db, request.language.clone());
+    let hotwords_on_auto_all = settings.bool("hotwords_on_auto_all", false);
+    let stt_config = build_stt_config_for_language_with_auto_all(
+        &state.db,
+        request.language.clone(),
+        hotwords_on_auto_all,
+    );
     let report = |p| crate::events::emit_file_transcription_progress(app, p);
 
     let raw = transcribe_path(
@@ -619,12 +641,16 @@ mod tests {
     #[test]
     fn request_deserializes_engine_ids_used_by_the_frontend() {
         let req: FileTranscriptionRequest = serde_json::from_str(
-            r#"{"path":"a.mp3","stt_engine":"whisper_cpp","language":"id","llm_engine":"rule_based","apply_dictionary":true}"#,
+            r#"{"path":"a.mp3","stt_engine":"whisper_cpp","language":"ja","llm_engine":"openai_compatible","apply_dictionary":true}"#,
         )
         .unwrap();
         assert_eq!(req.stt_engine, SttEngineKind::WhisperCpp);
-        assert_eq!(req.llm_engine, Some(LlmEngineKind::RuleBased));
-        assert!(SUPPORTED_LANGUAGES.contains(&req.language.as_str()));
+        assert_eq!(req.llm_engine, Some(LlmEngineKind::OpenAiCompatible));
+        assert!(super::super::settings::validate_language_or_auto(
+            "language",
+            &serde_json::Value::String(req.language)
+        )
+        .is_ok());
     }
 
     #[test]
