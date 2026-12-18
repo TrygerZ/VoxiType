@@ -49,7 +49,7 @@ const FILE_OLLAMA_TIMEOUT: Duration = Duration::from_secs(120);
 #[derive(Default)]
 pub struct FileJobState {
     running: AtomicBool,
-    cancel: AtomicBool,
+    cancel: Arc<AtomicBool>,
     picking: AtomicBool,
 }
 
@@ -403,7 +403,7 @@ fn validate_request(
 async fn run_job<R: Runtime>(
     app: &AppHandle<R>,
     state: &AppStateInner,
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
     request: &FileTranscriptionRequest,
 ) -> Result<FileTranscriptionResult> {
     let settings = SettingsSnapshot::load(&state.db)?;
@@ -464,7 +464,7 @@ async fn transcribe_path(
     path: PathBuf,
     stt: std::sync::Arc<dyn crate::stt::SttEngine>,
     config: &crate::stt::SttConfig,
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
     report: impl Fn(file_job::Progress),
 ) -> Result<RawTranscript> {
     let file = tokio::task::spawn_blocking(move || AudioFile::open(&path))

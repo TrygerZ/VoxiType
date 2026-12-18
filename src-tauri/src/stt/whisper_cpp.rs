@@ -3,6 +3,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -33,14 +35,9 @@ impl WhisperCppEngine {
     pub fn new(config: WhisperCppConfig) -> Self {
         Self { config }
     }
-}
 
-#[async_trait]
-impl SttEngine for WhisperCppEngine {
-    async fn transcribe(&self, audio: &[f32], config: &SttConfig) -> Result<TranscriptionResult> {
-        validate_config(&self.config)?;
-
-        let run = WhisperRun {
+    fn build_run(&self, audio: &[f32], config: &SttConfig) -> WhisperRun {
+        WhisperRun {
             binary_path: self.config.binary_path.clone(),
             model_path: self.config.model_path.clone(),
             threads: self.config.threads.max(1),
@@ -48,9 +45,23 @@ impl SttEngine for WhisperCppEngine {
             prompt: config.initial_prompt.clone(),
             temperature: config.temperature,
             audio: audio.to_vec(),
-        };
+        }
+    }
+
+    async fn transcribe_inner(
+        &self,
+        audio: &[f32],
+        config: &SttConfig,
+        cancel: Option<Arc<AtomicBool>>,
+    ) -> Result<TranscriptionResult> {
+        if is_cancelled(cancel.as_deref()) {
+            return Err(whisper_cancelled());
+        }
+        validate_config(&self.config)?;
+
+        let run = self.build_run(audio, config);
         let duration_ms = audio.len() as u64 * 1000 / SAMPLE_RATE;
-        let text = tokio::task::spawn_blocking(move || run_whisper(run))
+        let text = tokio::task::spawn_blocking(move || run_whisper(run, cancel.as_deref()))
             .await
             .map_err(|e| AppError::stt(format!("whisper.cpp task failed: {e}")))??;
 
@@ -62,10 +73,35 @@ impl SttEngine for WhisperCppEngine {
             duration_ms,
         })
     }
+}
+
+#[async_trait]
+impl SttEngine for WhisperCppEngine {
+    async fn transcribe(&self, audio: &[f32], config: &SttConfig) -> Result<TranscriptionResult> {
+        self.transcribe_inner(audio, config, None).await
+    }
+
+    async fn transcribe_cancellable(
+        &self,
+        audio: &[f32],
+        config: &SttConfig,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<TranscriptionResult> {
+        self.transcribe_inner(audio, config, Some(Arc::clone(cancel)))
+            .await
+    }
 
     fn name(&self) -> &'static str {
         "whisper_cpp"
     }
+}
+
+fn whisper_cancelled() -> AppError {
+    AppError::cancelled("whisper.cpp transcription cancelled")
+}
+
+fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
 }
 
 struct WhisperRun {
@@ -129,17 +165,21 @@ fn process_timeout(sample_count: usize) -> Duration {
     Duration::from_secs((audio_secs * PROCESS_TIMEOUT_PER_AUDIO_SEC).max(MIN_PROCESS_TIMEOUT_SECS))
 }
 
-fn run_whisper(run: WhisperRun) -> Result<String> {
+fn run_whisper(run: WhisperRun, cancel: Option<&AtomicBool>) -> Result<String> {
     let dir = TempRunDir::new()?;
     let wav_path = dir.path.join("audio.wav");
     let output_prefix = dir.path.join("transcript");
     fs::write(&wav_path, encode_wav_16k_mono(&run.audio))?;
 
+    if is_cancelled(cancel) {
+        return Err(whisper_cancelled());
+    }
+
     let stdout_path = dir.path.join("stdout.log");
     let stderr_path = dir.path.join("stderr.log");
     let child = spawn_whisper_child(&run, &wav_path, &output_prefix, &stdout_path, &stderr_path)?;
 
-    let status = wait_child_bounded(child, process_timeout(run.audio.len()))?;
+    let status = wait_child_bounded(child, process_timeout(run.audio.len()), cancel)?;
     if !status.success() {
         let err_msg =
             crate::util::sanitize_error_body(&read_command_error(&stderr_path, &stdout_path));
@@ -201,28 +241,34 @@ fn canonical_to_exec_path(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
+fn kill_and_reap(child: &mut std::process::Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 fn wait_child_bounded(
     mut child: std::process::Child,
     timeout: Duration,
+    cancel: Option<&AtomicBool>,
 ) -> Result<std::process::ExitStatus> {
     let start = std::time::Instant::now();
     loop {
+        if is_cancelled(cancel) {
+            kill_and_reap(&mut child);
+            return Err(whisper_cancelled());
+        }
         match child.try_wait() {
             Ok(Some(status)) => return Ok(status),
-            Ok(None) => {
-                if start.elapsed() >= timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(AppError::timeout(format!(
-                        "whisper.cpp process timed out after {}s",
-                        timeout.as_secs()
-                    )));
-                }
-                std::thread::sleep(POLL_INTERVAL);
+            Ok(None) if start.elapsed() >= timeout => {
+                kill_and_reap(&mut child);
+                return Err(AppError::timeout(format!(
+                    "whisper.cpp process timed out after {}s",
+                    timeout.as_secs()
+                )));
             }
+            Ok(None) => std::thread::sleep(POLL_INTERVAL),
             Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                kill_and_reap(&mut child);
                 return Err(AppError::stt(format!(
                     "Failed to check whisper.cpp process: {e}"
                 )));
@@ -610,7 +656,7 @@ done
         let dir = TempRunDir::new().unwrap();
         let path = fake_hanging_cli(&dir.path);
         let child = Command::new(&path).spawn().unwrap();
-        let res = wait_child_bounded(child, Duration::from_millis(150));
+        let res = wait_child_bounded(child, Duration::from_millis(150), None);
         assert!(res.is_err());
         let err = res.unwrap_err();
         assert_eq!(err.code, crate::error::ErrorCode::Timeout);
