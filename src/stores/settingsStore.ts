@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type { Settings } from "../types/app";
+import { isEncryptedApiKeyKey } from "../lib/providers";
 import {
   formatTauriError,
   getSettings,
@@ -48,19 +49,17 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
 
     update: async (key, value) => {
       const prev = get().settings[key];
-      const prevApiKey =
-        typeof get().settings.groq_api_key === "string"
-          ? get().settings.groq_api_key
-          : "";
-      const prevSet = get().settings.groq_api_key_set;
-      const isApiKey = key === "groq_api_key";
+      const isApiKey = isEncryptedApiKeyKey(key);
+      const setFlagKey = `${key}_set`;
+      const prevApiKey = typeof prev === "string" ? prev : "";
+      const prevSet = get().settings[setFlagKey];
       set((s) => ({
         settings: {
           ...s.settings,
           ...(isApiKey
             ? {
-                groq_api_key: "",
-                groq_api_key_set:
+                [key]: "",
+                [setFlagKey]:
                   typeof value === "string" && value.trim().length > 0,
               }
             : { [key]: value }),
@@ -73,8 +72,8 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
           set((s) => ({
             settings: {
               ...s.settings,
-              groq_api_key: prevApiKey,
-              groq_api_key_set: prevSet,
+              [key]: prevApiKey,
+              [setFlagKey]: prevSet,
             },
           }));
         } else if (get().settings[key] === value) {

@@ -29,8 +29,10 @@ import type {
   FileTranscriptionRequest,
   FileTranscriptionResult,
   HistoryFilter,
+  LlmEngineId,
   PerAppMode,
   Snippet,
+  SttEngineId,
   TranscriptExportFormat,
   TranscriptExportItem,
   TranscriptionEntry,
@@ -168,7 +170,58 @@ export const setWhisperCppPaths = (
   modelPath: string | null,
 ) => invoke<void>("set_whisper_cpp_paths", { binaryPath, modelPath });
 
-// --- Groq API ---
+// --- Providers & Connection Tests ---
+export interface TestSttProviderParams {
+  provider: SttEngineId;
+  apiKey?: string | null;
+  baseUrl?: string | null;
+  model?: string | null;
+}
+
+export const testSttProvider = (params: TestSttProviderParams) =>
+  invoke<void>("test_stt_provider", {
+    provider: params.provider,
+    apiKey: params.apiKey ?? null,
+    baseUrl: params.baseUrl ?? null,
+    model: params.model ?? null,
+  });
+
+export interface TestLlmProviderParams {
+  engine: LlmEngineId;
+  provider: string;
+  model: string;
+  apiKey?: string | null;
+  baseUrl?: string | null;
+  reuseSttKey?: boolean | null;
+}
+
+export const testLlmProvider = (params: TestLlmProviderParams) =>
+  invoke<void>("test_llm_provider", {
+    engine: params.engine,
+    provider: params.provider,
+    apiKey: params.apiKey ?? null,
+    baseUrl: params.baseUrl ?? null,
+    model: params.model,
+    reuseSttKey: params.reuseSttKey ?? null,
+  });
+
+export interface FetchLlmModelsParams {
+  engine: LlmEngineId;
+  provider: string;
+  apiKey?: string | null;
+  baseUrl?: string | null;
+  reuseSttKey?: boolean | null;
+}
+
+export const fetchLlmModels = (params: FetchLlmModelsParams) =>
+  invoke<string[]>("fetch_llm_models", {
+    engine: params.engine,
+    provider: params.provider,
+    apiKey: params.apiKey ?? null,
+    baseUrl: params.baseUrl ?? null,
+    reuseSttKey: params.reuseSttKey ?? null,
+  });
+
 export const testGroqApi = (key?: string | null) =>
   invoke<void>("test_groq_api", { apiKey: key ?? null });
 export const testOllama = (model: string) =>
