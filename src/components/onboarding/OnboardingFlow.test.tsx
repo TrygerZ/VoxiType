@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -132,5 +132,56 @@ describe("OnboardingFlow", () => {
     const switches = screen.getAllByRole("switch", { name: "Recording sounds" });
     expect(switches).toHaveLength(1);
     expect(screen.getAllByText("Recording sounds")).toHaveLength(1);
+  });
+
+  it("persists sound_cues immediately on toggle and persists theme on Continue", async () => {
+    const user = userEvent.setup();
+    render(<OnboardingFlow onComplete={vi.fn()} />);
+
+    await user.click(screen.getByRole("button", { name: "Start Setup" }));
+
+    const soundSwitch = screen.getByRole("switch", { name: "Recording sounds" });
+    await user.click(soundSwitch);
+    expect(tauri.updateSetting).toHaveBeenCalledWith("sound_cues", true);
+
+    await user.click(screen.getByRole("button", { name: "Light" }));
+    vi.clearAllMocks();
+
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+
+    expect(tauri.updateSetting).toHaveBeenCalledWith("language", "en");
+    expect(tauri.updateSetting).toHaveBeenCalledWith("theme", "light");
+    expect(tauri.updateSetting).toHaveBeenCalledWith("sound_cues", true);
+    expect(
+      screen.getByRole("heading", { name: "Choose a microphone" }),
+    ).toBeInTheDocument();
+  });
+
+  it("reverts QuickSettings local state when immediate persistence fails", async () => {
+    const user = userEvent.setup();
+    render(<OnboardingFlow onComplete={vi.fn()} />);
+
+    await user.click(screen.getByRole("button", { name: "Start Setup" }));
+
+    vi.mocked(tauri.updateSetting).mockRejectedValueOnce(
+      new Error("Write failed"),
+    );
+    const soundSwitch = screen.getByRole("switch", { name: "Recording sounds" });
+    expect(soundSwitch).toHaveAttribute("aria-checked", "false");
+    await user.click(soundSwitch);
+
+    await waitFor(() => {
+      expect(soundSwitch).toHaveAttribute("aria-checked", "false");
+    });
+
+    vi.mocked(tauri.updateSetting).mockRejectedValueOnce(
+      new Error("Theme write failed"),
+    );
+    const lightBtn = screen.getByRole("button", { name: "Light" });
+    await user.click(lightBtn);
+
+    await waitFor(() => {
+      expect(lightBtn).toHaveAttribute("aria-pressed", "false");
+    });
   });
 });

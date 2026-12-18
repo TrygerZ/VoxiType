@@ -101,12 +101,24 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
     }
   };
 
+  const persistQuickSetting = async <T,>(
+    key: string,
+    next: T,
+    prev: T,
+    setter: (value: T) => void,
+  ) => {
+    setter(next);
+    const ok = await invokeAction(() => update(key, next));
+    if (!ok) setter(prev);
+  };
+
   const saveQuickSettings = async () => {
     if (busy) return;
     setBusy(true);
     try {
       setError("");
       await update("language", language);
+      await update("theme", theme);
       await update("sound_cues", soundCues);
       setStep("microphone");
     } catch (e: unknown) {
@@ -191,15 +203,15 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
         lang={language}
         theme={theme}
         soundCues={soundCues}
-        onLanguageChange={(value) => {
-          setLanguage(value);
-          void invokeAction(() => update("language", value));
-        }}
-        onThemeChange={(next) => {
-          setTheme(next);
-          void invokeAction(() => update("theme", next));
-        }}
-        onSoundCuesChange={setSoundCues}
+        onLanguageChange={(value) =>
+          void persistQuickSetting("language", value, language, setLanguage)
+        }
+        onThemeChange={(next) =>
+          void persistQuickSetting("theme", next, theme, setTheme)
+        }
+        onSoundCuesChange={(next) =>
+          void persistQuickSetting("sound_cues", next, soundCues, setSoundCues)
+        }
         onBack={() => goTo("welcome")}
         onContinue={() => void saveQuickSettings()}
       />

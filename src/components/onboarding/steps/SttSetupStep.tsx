@@ -134,6 +134,10 @@ export function SttSetupStep(props: SttSetupStepProps) {
   };
 
   const save = () => {
+    if (sttEngine === "groq" && !apiKey.trim() && !groqKeySet) {
+      setError(t("onboarding.stt.groq.key_required"));
+      return;
+    }
     if (sttEngine === "whisper_cpp") {
       const missing = validateWhisperSetup(whisperBinary, whisperModel, t);
       if (missing) {
@@ -206,7 +210,10 @@ export function SttSetupStep(props: SttSetupStepProps) {
             sttLanguage={sttLanguage}
             status={groqStatus}
             t={t}
-            onApiKeyChange={props.onApiKeyChange}
+            onApiKeyChange={(value) => {
+              if (error) setError("");
+              props.onApiKeyChange(value);
+            }}
             onLanguageChange={props.onLanguageChange}
             onTest={() => void testApi()}
           />
@@ -390,7 +397,7 @@ function OfflineSetup({
         <PathPickerField
           autoFocus
           label={t("onboarding.stt.offline.binary")}
-          placeholder="whisper-cli"
+          placeholder={t("settings.stt.binary_placeholder")}
           value={binaryPath}
           onBrowse={onPickBinary}
           browseLabel={t("onboarding.stt.offline.browse_binary")}
@@ -398,7 +405,7 @@ function OfflineSetup({
         />
         <PathPickerField
           label={t("onboarding.stt.offline.model")}
-          placeholder="C:\\models\\ggml-base.bin"
+          placeholder={t("settings.stt.model_placeholder")}
           value={modelPath}
           onBrowse={onPickModel}
           browseLabel={t("onboarding.stt.offline.browse_model")}
