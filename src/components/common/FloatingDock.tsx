@@ -16,8 +16,7 @@ export type View =
   | "history"
   | "dictionary"
   | "snippets"
-  | "file"
-  | "about";
+  | "file";
 
 interface FloatingDockProps {
   active: View;

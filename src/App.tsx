@@ -8,7 +8,6 @@ import { DictionaryPanel } from "./components/dictionary/DictionaryPanel";
 import { SnippetsPanel } from "./components/dictionary/SnippetsPanel";
 import { FileTranscriptionPanel } from "./components/file-transcription/FileTranscriptionPanel";
 import { OnboardingFlow } from "./components/onboarding/OnboardingFlow";
-import { AboutTab } from "./components/settings/AboutTab";
 import { Button } from "./components/ui/Button";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { useTauriEvents } from "./hooks/useTauriEvents";
@@ -29,7 +28,6 @@ const VIEW_ORDER: View[] = [
   "dictionary",
   "snippets",
   "settings",
-  "about",
 ];
 
 type NavDirection = "initial" | "left" | "right";
@@ -114,7 +112,7 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    const VALID_ROUTES = ["settings", "history", "dictionary", "snippets", "about"] as const;
+    const VALID_ROUTES = ["settings", "history", "dictionary", "snippets"] as const;
     type Route = typeof VALID_ROUTES[number];
 
     const isValidRoute = (value: string): value is Route => {
@@ -244,11 +242,6 @@ export default function App() {
             {view === "dictionary" && <DictionaryPanel />}
             {view === "snippets" && <SnippetsPanel />}
             {view === "file" && <FileTranscriptionPanel />}
-            {view === "about" && (
-              <div className="mx-auto w-full max-w-4xl px-4 sm:px-6 lg:px-8 pt-5 sm:pt-7 pb-24">
-                <AboutTab />
-              </div>
-            )}
           </div>
         </main>
 

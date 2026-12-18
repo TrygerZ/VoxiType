@@ -102,13 +102,3 @@ vi.mock("../lib/tauri", () => ({
 beforeEach(() => {
   resetPlatformCache();
 });
-
-vi.mock("../assets/icons/hourglass.svg?react", () => ({
-  default: () => null,
-}));
-vi.mock("../assets/icons/sparkle.svg?react", () => ({
-  default: () => null,
-}));
-vi.mock("../assets/icons/scroll-text.svg?react", () => ({
-  default: () => null,
-}));
