@@ -24,6 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Security
 - Added SSRF-safe API base URL validation (`validate_api_base_url`) that enforces HTTPS for remote endpoints while allowing HTTP only on loopback addresses (`127.0.0.1`, `localhost`, `[::1]`), paired with same-origin redirect protection on shared API HTTP clients.
 - Pinned fixed-host cloud STT and LLM providers to their official endpoints on the backend so stored API keys cannot be exfiltrated via overridden base URLs, and extended AES-256-GCM at-rest encryption and UI masking across all 14 provider API key settings.
+- Updated `serde_json` to `1.0.157` to clear three RustSec security advisories (`RUSTSEC-2026-0649`, `RUSTSEC-2026-0650`, and `RUSTSEC-2026-0659`).
 
 ## [0.8.1] - 2026-12-18
 
