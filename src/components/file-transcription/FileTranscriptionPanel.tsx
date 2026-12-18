@@ -94,10 +94,6 @@ function missingSttSetupReason(
     if (validateApiBaseUrl(baseUrl) !== "ok") {
       return t("file.needs_custom_url");
     }
-    const isLocalLoopback = validateApiBaseUrl(baseUrl, true) === "ok";
-    if (!isLocalLoopback && !isApiKeySet(settings, "custom_stt_api_key")) {
-      return t("file.needs_provider_key", { provider: "Custom OpenAI" });
-    }
     return null;
   }
 
@@ -145,10 +141,17 @@ function missingLlmSetupReason(
   }
 
   const presetId = getStringSetting(settings.llm_provider, "groq");
-  const preset = getLlmPreset(presetId) ?? getLlmPreset("groq");
+  const candidate = getLlmPreset(presetId);
+  const preset =
+    candidate && candidate.engine === "openai_compatible"
+      ? candidate
+      : getLlmPreset("groq");
   if (!preset) return null;
 
-  const rawBaseUrl = getStringSetting(settings.llm_base_url, preset.baseUrl);
+  const isStoredSamePreset = candidate?.id === preset.id;
+  const rawBaseUrl = isStoredSamePreset
+    ? getStringSetting(settings.llm_base_url, preset.baseUrl)
+    : preset.baseUrl;
   const effectiveBaseUrl = rawBaseUrl.trim() || preset.baseUrl;
   const urlStatus = validateApiBaseUrl(effectiveBaseUrl, preset.isLocal);
   if (urlStatus !== "ok") {

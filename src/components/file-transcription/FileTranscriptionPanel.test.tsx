@@ -411,4 +411,58 @@ describe("FileTranscriptionPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Hide result of meeting.mp3" }));
     expect(screen.queryByText("Partial batch text")).not.toBeInTheDocument();
   });
+
+  it("checks Groq fallback key when global llm_provider is anthropic and file LLM overrides to openai_compatible", () => {
+    useSettingsStore.setState({
+      settings: {
+        stt_engine: "groq",
+        groq_api_key_set: false,
+        deepgram_api_key_set: true,
+        llm_engine: "anthropic",
+        llm_provider: "anthropic",
+        llm_base_url: "",
+        anthropic_api_key_set: true,
+      },
+      loaded: true,
+    });
+    useFileTranscriptionStore.setState({
+      items: [item(MEETING)],
+      options: {
+        stt_engine: "deepgram",
+        language: "auto",
+        llm_engine: "openai_compatible",
+        apply_dictionary: true,
+      },
+    });
+
+    render(<FileTranscriptionPanel />);
+
+    // Must not falsely treat Anthropic's key as satisfying OpenAI-compatible (Groq fallback).
+    expect(screen.getByRole("alert")).toHaveTextContent("Groq");
+    expect(screen.getByRole("button", { name: /Start/ })).toBeDisabled();
+  });
+
+  it("allows keyless remote HTTPS custom_openai STT matching backend contract", () => {
+    useSettingsStore.setState({
+      settings: {
+        stt_engine: "custom_openai",
+        custom_stt_base_url: "https://whisper.internal.example/v1",
+        custom_stt_api_key_set: false,
+      },
+      loaded: true,
+    });
+    useFileTranscriptionStore.setState({
+      items: [item(MEETING)],
+      options: {
+        stt_engine: "custom_openai",
+        language: "auto",
+        llm_engine: null,
+        apply_dictionary: false,
+      },
+    });
+
+    render(<FileTranscriptionPanel />);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Start/ })).toBeEnabled();
+  });
 });

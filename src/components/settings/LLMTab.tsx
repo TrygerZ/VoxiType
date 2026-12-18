@@ -127,6 +127,7 @@ function useDebouncedField(
   settingKey: string,
   update: (key: string, value: unknown) => Promise<void>,
   isValid: (value: string) => boolean,
+  skipNextSyncRef?: { current: boolean },
 ) {
   const [localValue, setLocalValue] = useState(storedValue);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -137,8 +138,12 @@ function useDebouncedField(
   isValidRef.current = isValid;
 
   useEffect(() => {
+    if (skipNextSyncRef?.current) {
+      skipNextSyncRef.current = false;
+      return;
+    }
     setLocalValue(storedValue);
-  }, [storedValue, syncKey]);
+  }, [storedValue, syncKey, skipNextSyncRef]);
 
   const cancel = useCallback(() => {
     if (timerRef.current) {
@@ -249,6 +254,8 @@ export function LLMTab() {
     (value) => validateApiBaseUrl(value, activePreset.isLocal) === "ok",
   );
 
+  const skipNextModelSyncRef = useRef(false);
+
   const {
     localValue: localModel,
     setLocalValue: setLocalModel,
@@ -261,6 +268,7 @@ export function LLMTab() {
     "llm_model",
     update,
     (value) => value.trim().length > 0,
+    skipNextModelSyncRef,
   );
 
   const savedKeySet = isApiKeySaved(settings, activePreset.apiKeySetting);
@@ -327,6 +335,11 @@ export function LLMTab() {
     cancelBaseUrlSave();
     resetTransientState();
     setLocalBaseUrl(nextPreset.baseUrl);
+    if (!nextPreset.defaultModel) {
+      // Prevent the upcoming syncKey effect from restoring the previous preset's
+      // stored llm_model while the user picks or fetches a model for this preset.
+      skipNextModelSyncRef.current = true;
+    }
     setLocalModel(nextPreset.defaultModel);
 
     void invokeAction(async () => {

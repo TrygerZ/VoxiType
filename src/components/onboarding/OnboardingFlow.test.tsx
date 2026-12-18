@@ -354,4 +354,31 @@ describe("OnboardingFlow", () => {
       expect(lightBtn).toHaveAttribute("aria-pressed", "false");
     });
   });
+
+  it("leaves existing llm_engine untouched when Configure Later is selected on SttSetupStep", async () => {
+    const user = userEvent.setup();
+    useSettingsStore.setState({
+      settings: {
+        language: "en",
+        onboarding_resume_step: "stt_setup",
+        stt_engine: "groq",
+        groq_api_key_set: true,
+        llm_engine: "anthropic",
+        llm_provider: "anthropic",
+      },
+      loaded: true,
+      error: null,
+    });
+
+    render(<OnboardingFlow onComplete={vi.fn()} />);
+
+    const laterRadio = screen.getByRole("radio", { name: /Set up later/i });
+    await user.click(laterRadio);
+    await user.click(screen.getByRole("button", { name: "Save & Continue" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Hotkey" })).toBeInTheDocument();
+    });
+    expect(tauri.updateSetting).not.toHaveBeenCalledWith("llm_engine", "off");
+  });
 });

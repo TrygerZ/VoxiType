@@ -344,9 +344,7 @@ function isSttEngineMissing(settings: Settings): boolean {
   }
   if (sttEngine === "custom_openai") {
     const baseUrl = getStringSetting(settings.custom_stt_base_url, "");
-    if (validateApiBaseUrl(baseUrl) !== "ok") return true;
-    const isLocalLoopback = validateApiBaseUrl(baseUrl, true) === "ok";
-    return !isLocalLoopback && settings.custom_stt_api_key_set !== true;
+    return validateApiBaseUrl(baseUrl) !== "ok";
   }
   const provider = getSttProvider(sttEngine);
   if (provider?.apiKeySetting) {

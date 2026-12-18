@@ -361,4 +361,32 @@ describe("LLMTab", () => {
       );
     });
   });
+
+  it("does not snap back to stale model ID when switching to an empty-default preset", async () => {
+    const user = userEvent.setup();
+    useSettingsStore.setState({
+      settings: {
+        language: "en",
+        llm_engine: "openai_compatible",
+        llm_provider: "groq",
+        llm_model: "llama-3.1-8b-instant",
+        groq_api_key_set: true,
+      },
+      loaded: true,
+      error: null,
+    });
+
+    render(<LLMTab />);
+
+    const presetSelect = screen.getByRole("combobox", { name: "Provider Preset" });
+    await user.selectOptions(presetSelect, "local_lm_studio");
+
+    await waitFor(() => {
+      expect(tauri.updateSetting).toHaveBeenCalledWith(
+        "llm_provider",
+        "local_lm_studio",
+      );
+    });
+    expect(screen.getByLabelText("Model")).toHaveValue("");
+  });
 });

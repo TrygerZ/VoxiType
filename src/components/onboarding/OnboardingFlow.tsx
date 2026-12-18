@@ -210,7 +210,7 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
         }
       } else if (aiFormat === "rule_based") {
         await update("llm_engine", "rule_based");
-      } else {
+      } else if (aiFormat === "off") {
         await update("llm_engine", "off");
       }
 
