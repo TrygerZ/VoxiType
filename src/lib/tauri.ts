@@ -28,6 +28,7 @@ import type {
   DictionaryEntry,
   FileTranscriptionRequest,
   FileTranscriptionResult,
+  HistoryFilter,
   PerAppMode,
   Snippet,
   TranscriptExportFormat,
@@ -61,10 +62,10 @@ export const revealFloatingWidget = () =>
   invoke<void>("reveal_floating_widget");
 
 // --- History ---
-export const getHistory = (filter?: { limit?: number; offset?: number }) =>
+export const getHistory = (filter?: HistoryFilter) =>
   invoke<TranscriptionEntry[]>("get_history", { filter });
-export const searchHistory = (query: string) =>
-  invoke<TranscriptionEntry[]>("search_history", { query });
+export const searchHistory = (query: string, filter?: HistoryFilter) =>
+  invoke<TranscriptionEntry[]>("search_history", { query, filter });
 export const deleteHistory = (id: string) =>
   invoke<void>("delete_history", { id });
 export const clearHistory = (keepPinned = true) =>
