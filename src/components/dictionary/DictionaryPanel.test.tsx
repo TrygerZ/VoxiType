@@ -25,7 +25,7 @@ const SAMPLE_ENTRIES: DictionaryEntry[] = [
     pronunciation: null,
     category: "custom",
     replacement: null,
-    language: "en",
+    language: "all",
     usage_count: 12,
     is_active: true,
   },
@@ -84,6 +84,39 @@ describe("DictionaryPanel", () => {
     });
   });
 
+  it("defaults new entry language to Universal (all) when stt_language is auto and renders Universal badge", async () => {
+    const user = userEvent.setup();
+    useSettingsStore.setState({
+      settings: { language: "en", stt_language: "auto" },
+    });
+
+    render(<DictionaryPanel />);
+
+    const langCombo = screen.getByRole("combobox", {
+      name: "Dictionary language",
+    });
+    expect(langCombo).toHaveTextContent("Universal (All)");
+
+    expect(screen.getByText("Universal")).toBeInTheDocument();
+    expect(screen.getByText("EN")).toBeInTheDocument();
+    expect(screen.getByText("ID")).toBeInTheDocument();
+
+    await user.type(
+      screen.getByPlaceholderText("Word or spoken phrase (e.g. voxy type)"),
+      "PostgreSQL",
+    );
+    await user.click(screen.getByRole("button", { name: "+ Add" }));
+
+    await waitFor(() => {
+      expect(tauri.addDictionaryWord).toHaveBeenCalledWith(
+        expect.objectContaining({
+          word: "PostgreSQL",
+          language: "all",
+        }),
+      );
+    });
+  });
+
   it("filters entries by search query and All / Active / Replacements chips", async () => {
     const user = userEvent.setup();
     render(<DictionaryPanel />);
@@ -107,7 +140,7 @@ describe("DictionaryPanel", () => {
     expect(screen.queryByText("voxy type")).not.toBeInTheDocument();
   });
 
-  it("supports inline edit preserving entry id, active Switch toggle, and delete", async () => {
+  it("supports inline edit preserving entry id and updating language, active Switch toggle, and delete", async () => {
     const user = userEvent.setup();
     render(<DictionaryPanel />);
     await screen.findByText("voxy type");
@@ -122,6 +155,14 @@ describe("DictionaryPanel", () => {
     await user.type(wordInput, "Voxy Type");
     await user.clear(repInput);
     await user.type(repInput, "VoxiType Pro");
+
+    // Change inline-edit language to Universal (All)
+    const langCombos = screen.getAllByRole("combobox", {
+      name: "Dictionary language",
+    });
+    await user.click(langCombos[1]);
+    await user.click(screen.getByRole("option", { name: /Universal \(All\)/i }));
+
     await user.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() => {
@@ -130,6 +171,7 @@ describe("DictionaryPanel", () => {
           id: "d1",
           word: "Voxy Type",
           replacement: "VoxiType Pro",
+          language: "all",
         }),
       );
     });
@@ -158,5 +200,22 @@ describe("DictionaryPanel", () => {
 
     await user.click(screen.getByRole("button", { name: "Delete kubernetes" }));
     expect(tauri.deleteDictionaryWord).toHaveBeenCalledWith("d2");
+  });
+
+  it("mentions Universal Auto-mode boost in empty state", async () => {
+    vi.mocked(tauri.getDictionary).mockResolvedValue([]);
+    useDictionaryStore.setState({
+      entries: [],
+      loading: false,
+      error: null,
+    });
+
+    render(<DictionaryPanel />);
+
+    expect(
+      await screen.findByText(
+        "Universal words stay boosted even in Auto language mode.",
+      ),
+    ).toBeInTheDocument();
   });
 });
