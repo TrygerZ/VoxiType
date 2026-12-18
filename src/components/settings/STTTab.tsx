@@ -138,7 +138,7 @@ export function STTTab() {
           <div className="flex flex-col gap-4 px-4 py-4">
             <PathPickerField
               label={t("settings.stt.binary_path")}
-              placeholder="whisper-cli"
+              placeholder={t("settings.stt.binary_placeholder")}
               value={whisperBinary}
               onBrowse={handlePickBinary}
               browseLabel={t("settings.stt.browse")}
@@ -146,7 +146,7 @@ export function STTTab() {
             />
             <PathPickerField
               label={t("settings.stt.model_path")}
-              placeholder="C:\\models\\ggml-base.bin"
+              placeholder={t("settings.stt.model_placeholder")}
               value={whisperModel}
               onBrowse={handlePickModel}
               browseLabel={t("settings.stt.browse")}
