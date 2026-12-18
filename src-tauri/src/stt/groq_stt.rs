@@ -28,7 +28,7 @@ pub struct GroqSttEngine {
 impl GroqSttEngine {
     pub fn new(config: GroqSttConfig) -> Result<Self> {
         Ok(Self {
-            client: crate::util::http_client()?,
+            client: crate::util::api_http_client()?,
             config,
         })
     }

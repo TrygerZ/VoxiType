@@ -232,12 +232,12 @@ pub fn build_stt(state: &AppStateInner) -> Result<Arc<dyn crate::stt::SttEngine>
     build_stt_from_settings(state, &settings)
 }
 
-struct SttConfigs {
-    groq: GroqSttConfig,
-    elevenlabs: ElevenLabsSttConfig,
-    deepgram: DeepgramSttConfig,
-    openai: OpenAiSttConfig,
-    whisper_cpp: WhisperCppConfig,
+pub(crate) struct SttConfigs {
+    pub(crate) groq: GroqSttConfig,
+    pub(crate) elevenlabs: ElevenLabsSttConfig,
+    pub(crate) deepgram: DeepgramSttConfig,
+    pub(crate) openai: OpenAiSttConfig,
+    pub(crate) whisper_cpp: WhisperCppConfig,
 }
 
 fn default_stt_model(kind: SttEngineKind) -> &'static str {
@@ -273,7 +273,7 @@ fn stt_api_key_setting(kind: SttEngineKind) -> Option<&'static str> {
     }
 }
 
-fn stt_configs_from_settings(
+pub(crate) fn stt_configs_from_settings(
     state: &AppStateInner,
     settings: &SettingsSnapshot,
     kind: SttEngineKind,
@@ -282,7 +282,15 @@ fn stt_configs_from_settings(
         Some(setting_key) => decrypted_secret_from_settings(state, settings, setting_key)?,
         None => String::new(),
     };
-    let raw_model = settings.string("stt_model", "");
+    let configured_kind = stt_engine_kind(&settings.string("stt_engine", "groq")).ok();
+    // Only apply the global stt_model when the target engine matches the active
+    // dictation engine (or CustomOpenAi). Overriding STT in File Transcription
+    // otherwise forwards e.g. Groq's Whisper model to Deepgram or ElevenLabs.
+    let raw_model = if configured_kind == Some(kind) || kind == SttEngineKind::CustomOpenAi {
+        settings.string("stt_model", "")
+    } else {
+        String::new()
+    };
     let model = resolve_stt_model(kind, &raw_model);
     let is_custom = kind == SttEngineKind::CustomOpenAi;
     let openai_base_url = if is_custom {
@@ -609,22 +617,35 @@ pub fn llm_configs_from_settings(
     state: &AppStateInner,
     settings: &SettingsSnapshot,
 ) -> Result<(OpenAiCompatLlmConfig, AnthropicLlmConfig)> {
-    let provider_id = settings.string("llm_provider", "groq");
-    let preset = crate::llm::openai_compat::preset_by_id(&provider_id);
+    let configured_engine = settings.string("llm_engine", "off");
+    let raw_provider = settings.string("llm_provider", "groq");
+    let is_anthropic_active = configured_engine == "anthropic" || raw_provider == "anthropic";
+
+    // When global settings point at Anthropic (or an unknown provider), isolate
+    // OpenAI-compatible config to the Groq preset so cross-engine File
+    // Transcription overrides resolve a valid base URL, key, and model.
+    let compat_provider = if crate::llm::openai_compat::preset_by_id(&raw_provider).is_some() {
+        raw_provider.clone()
+    } else {
+        "groq".to_string()
+    };
+    let preset = crate::llm::openai_compat::preset_by_id(&compat_provider);
     let raw_base = settings.string("llm_base_url", "");
-    let (base_url, is_local) = resolve_openai_compat_base_url(&provider_id, None, &raw_base, true)?;
+    let use_stored_url = raw_provider == compat_provider;
+    let (base_url, is_local) =
+        resolve_openai_compat_base_url(&compat_provider, None, &raw_base, use_stored_url)?;
     let raw_model = settings.string("llm_model", "");
     let trimmed_model = raw_model.trim();
-    let openai_model = if trimmed_model.is_empty() {
+    let openai_model = if trimmed_model.is_empty() || is_anthropic_active || !use_stored_url {
         preset.map(|p| p.default_model).unwrap_or("").to_string()
     } else {
         trimmed_model.to_string()
     };
     let reuse_stt_key = settings.bool("llm_reuse_stt_key", true);
-    let openai_key_setting = resolve_llm_api_key_setting(&provider_id, reuse_stt_key);
+    let openai_key_setting = resolve_llm_api_key_setting(&compat_provider, reuse_stt_key);
     let openai_api_key = decrypted_secret_from_settings(state, settings, openai_key_setting)?;
     let openai = OpenAiCompatLlmConfig {
-        provider_id,
+        provider_id: compat_provider,
         base_url,
         api_key: openai_api_key,
         model: openai_model,
@@ -632,7 +653,7 @@ pub fn llm_configs_from_settings(
         ..Default::default()
     };
 
-    let anthropic_model = if trimmed_model.is_empty() {
+    let anthropic_model = if trimmed_model.is_empty() || !is_anthropic_active {
         AnthropicLlmConfig::default().model
     } else {
         trimmed_model.to_string()
