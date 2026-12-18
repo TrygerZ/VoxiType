@@ -30,16 +30,26 @@ impl TranscriptionResult {
 #[serde(rename_all = "snake_case")]
 pub enum SttEngineKind {
     Groq,
+    #[serde(rename = "elevenlabs")]
+    ElevenLabs,
+    Deepgram,
+    #[serde(rename = "openai")]
+    OpenAi,
+    #[serde(rename = "custom_openai")]
+    CustomOpenAi,
     WhisperCpp,
 }
 
 /// Runtime config passed to a transcription call.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SttConfig {
-    /// "auto", "id", "en".
+    /// "auto" or ISO 639-1 language code.
     pub language: String,
     /// Optional hotwords / initial prompt to bias decoding.
     pub initial_prompt: Option<String>,
+    /// Individual hotword terms for providers with structured keyterm APIs.
+    #[serde(default)]
+    pub hotwords: Vec<String>,
     /// Decoding temperature.
     pub temperature: f32,
 }
@@ -49,6 +59,7 @@ impl Default for SttConfig {
         Self {
             language: "auto".to_string(),
             initial_prompt: None,
+            hotwords: Vec::new(),
             temperature: 0.0,
         }
     }
@@ -102,6 +113,87 @@ impl Default for WhisperCppConfig {
             binary_path: "whisper-cli".to_string(),
             model_path: String::new(),
             threads: 4,
+        }
+    }
+}
+
+/// ElevenLabs Scribe STT configuration.
+#[derive(Clone)]
+pub struct ElevenLabsSttConfig {
+    pub api_key: String,
+    pub model: String,
+}
+
+impl std::fmt::Debug for ElevenLabsSttConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ElevenLabsSttConfig")
+            .field("api_key", &"<redacted>")
+            .field("model", &self.model)
+            .finish()
+    }
+}
+
+impl Default for ElevenLabsSttConfig {
+    fn default() -> Self {
+        Self {
+            api_key: String::new(),
+            model: "scribe_v2".to_string(),
+        }
+    }
+}
+
+/// Deepgram Nova STT configuration.
+#[derive(Clone)]
+pub struct DeepgramSttConfig {
+    pub api_key: String,
+    pub model: String,
+}
+
+impl std::fmt::Debug for DeepgramSttConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeepgramSttConfig")
+            .field("api_key", &"<redacted>")
+            .field("model", &self.model)
+            .finish()
+    }
+}
+
+impl Default for DeepgramSttConfig {
+    fn default() -> Self {
+        Self {
+            api_key: String::new(),
+            model: "nova-3".to_string(),
+        }
+    }
+}
+
+/// OpenAI Audio and Custom OpenAI-compatible STT configuration.
+#[derive(Clone)]
+pub struct OpenAiSttConfig {
+    pub api_key: String,
+    pub model: String,
+    pub base_url: String,
+    pub is_custom: bool,
+}
+
+impl std::fmt::Debug for OpenAiSttConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenAiSttConfig")
+            .field("api_key", &"<redacted>")
+            .field("model", &self.model)
+            .field("base_url", &self.base_url)
+            .field("is_custom", &self.is_custom)
+            .finish()
+    }
+}
+
+impl Default for OpenAiSttConfig {
+    fn default() -> Self {
+        Self {
+            api_key: String::new(),
+            model: "gpt-4o-mini-transcribe".to_string(),
+            base_url: "https://api.openai.com/v1".to_string(),
+            is_custom: false,
         }
     }
 }

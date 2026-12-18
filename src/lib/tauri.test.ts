@@ -15,11 +15,13 @@ import {
   ackWidgetHide,
   ackWidgetReveal,
   deletePerAppMode,
+  fetchLlmModels,
   getActiveApp,
   getPerAppModes,
   listRunningApps,
   setPerAppMode,
-  testOllama,
+  testLlmProvider,
+  testSttProvider,
   updateDictionaryWord,
 } from "./tauri";
 
@@ -35,11 +37,43 @@ describe("widget acknowledgement wrappers", () => {
   });
 });
 
-describe("testOllama wrapper", () => {
-  it("invokes test_ollama with the requested model", async () => {
-    await testOllama("qwen2.5:3b");
-    expect(invokeMock).toHaveBeenCalledWith("test_ollama", {
+describe("provider wrappers", () => {
+  it("invokes test_stt_provider, test_llm_provider, and fetch_llm_models with normalized payloads", async () => {
+    await testSttProvider({ provider: "elevenlabs", apiKey: "xi-1" });
+    expect(invokeMock).toHaveBeenCalledWith("test_stt_provider", {
+      provider: "elevenlabs",
+      apiKey: "xi-1",
+      baseUrl: null,
+      model: null,
+    });
+
+    await testLlmProvider({
+      engine: "openai_compatible",
+      provider: "local_ollama",
+      baseUrl: "http://localhost:11434/v1",
       model: "qwen2.5:3b",
+      reuseSttKey: false,
+    });
+    expect(invokeMock).toHaveBeenCalledWith("test_llm_provider", {
+      engine: "openai_compatible",
+      provider: "local_ollama",
+      apiKey: null,
+      baseUrl: "http://localhost:11434/v1",
+      model: "qwen2.5:3b",
+      reuseSttKey: false,
+    });
+
+    await fetchLlmModels({
+      engine: "anthropic",
+      provider: "anthropic",
+      apiKey: "sk-ant-1",
+    });
+    expect(invokeMock).toHaveBeenCalledWith("fetch_llm_models", {
+      engine: "anthropic",
+      provider: "anthropic",
+      apiKey: "sk-ant-1",
+      baseUrl: null,
+      reuseSttKey: null,
     });
   });
 });

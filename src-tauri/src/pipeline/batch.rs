@@ -105,8 +105,7 @@ pub async fn run_batch_with_transcription(
                 // prevents a "leaking" translation that converts e.g. English
                 // to Indonesian when the user did not intend it. A skipped
                 // translation is not a fallback, so it leaves the flag false.
-                let text_lang = detect_text_language(&formatted);
-                if text_lang == opts.target {
+                if should_skip_translation(&formatted, &transcription.language, &opts.target) {
                     tracing::info!(
                         "Skipping translation: text already in target '{}'",
                         opts.target
@@ -180,6 +179,15 @@ pub async fn run_batch_with_transcription(
 /// whisper.cpp maps "auto" to "unknown"; empty means the engine reported none.
 fn is_unresolved_language(language: &str) -> bool {
     language.is_empty() || language == "auto" || language == "unknown"
+}
+
+/// Only run the EN/ID function-word skip guard when both target and source
+/// are EN/ID (or unresolved source), so non-EN/ID languages are never skipped
+/// due to overlapping short words.
+fn should_skip_translation(formatted: &str, source_lang: &str, target_lang: &str) -> bool {
+    let en_or_id_target = matches!(target_lang, "en" | "id");
+    let en_id_or_unresolved_source = matches!(source_lang, "en" | "id" | "auto" | "unknown" | "");
+    en_or_id_target && en_id_or_unresolved_source && detect_text_language(formatted) == target_lang
 }
 
 /// Detect the dominant language of a text by counting language-specific

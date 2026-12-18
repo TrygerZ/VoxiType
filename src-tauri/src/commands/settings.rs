@@ -9,6 +9,23 @@ use crate::error::AppError;
 use crate::storage::SettingsManager;
 use crate::AppStateInner;
 
+pub const ENCRYPTED_SETTING_KEYS: &[&str] = &[
+    "groq_api_key",
+    "elevenlabs_api_key",
+    "deepgram_api_key",
+    "openai_api_key",
+    "custom_stt_api_key",
+    "anthropic_api_key",
+    "gemini_api_key",
+    "openrouter_api_key",
+    "deepseek_api_key",
+    "mistral_api_key",
+    "cerebras_api_key",
+    "custom_llm_api_key",
+    "groq_llm_api_key",
+    "openai_llm_api_key",
+];
+
 #[tauri::command]
 pub fn get_settings(state: State<'_, AppStateInner>) -> std::result::Result<Value, AppError> {
     let mut all = SettingsManager::new(&state.db).all()?;
@@ -19,13 +36,14 @@ pub fn get_settings(state: State<'_, AppStateInner>) -> std::result::Result<Valu
 pub(crate) fn sanitize_settings_for_frontend(all: &mut Value) {
     // Never leak secrets to the frontend.
     if let Value::Object(map) = all {
-        let has_key = map
-            .get("groq_api_key")
-            .and_then(|v| v.as_str())
-            .map(|s| !s.is_empty())
-            .unwrap_or(false);
-        map.insert("groq_api_key".to_string(), Value::String(String::new()));
-        map.insert("groq_api_key_set".to_string(), Value::Bool(has_key));
+        for &key in ENCRYPTED_SETTING_KEYS {
+            let has_key = map
+                .get(key)
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.is_empty());
+            map.insert(key.to_string(), Value::String(String::new()));
+            map.insert(format!("{key}_set"), Value::Bool(has_key));
+        }
     }
 }
 
@@ -47,7 +65,22 @@ const SETTABLE_KEYS: &[&str] = &[
     "stt_engine",
     "stt_language",
     "stt_model",
+    "custom_stt_base_url",
+    "hotwords_on_auto_all",
     "groq_api_key",
+    "elevenlabs_api_key",
+    "deepgram_api_key",
+    "openai_api_key",
+    "custom_stt_api_key",
+    "anthropic_api_key",
+    "gemini_api_key",
+    "openrouter_api_key",
+    "deepseek_api_key",
+    "mistral_api_key",
+    "cerebras_api_key",
+    "custom_llm_api_key",
+    "groq_llm_api_key",
+    "openai_llm_api_key",
     "whisper_cpp_threads",
     "auto_start",
     "auto_update",
@@ -55,6 +88,9 @@ const SETTABLE_KEYS: &[&str] = &[
     "telemetry",
     "mic_device",
     "llm_engine",
+    "llm_provider",
+    "llm_base_url",
+    "llm_reuse_stt_key",
     "llm_model",
     "per_app_mode",
     "active_mode",
@@ -162,8 +198,30 @@ const MAX_SETTING_STRING_LEN: usize = 4 * 1024;
 /// Longest accepted custom mode id (built-ins are shorter; custom ids exist).
 const MAX_ACTIVE_MODE_LEN: usize = 64;
 
-const STT_ENGINES: &[&str] = &["groq", "whisper_cpp"];
-const LLM_ENGINES: &[&str] = &["off", "ollama", "groq", "rule_based"];
+const STT_ENGINES: &[&str] = &[
+    "groq",
+    "elevenlabs",
+    "deepgram",
+    "openai",
+    "custom_openai",
+    "whisper_cpp",
+];
+const LLM_ENGINES: &[&str] = &["off", "rule_based", "openai_compatible", "anthropic"];
+const LLM_PROVIDERS: &[&str] = &[
+    "groq",
+    "openai",
+    "gemini",
+    "openrouter",
+    "deepseek",
+    "mistral",
+    "cerebras",
+    "custom_cloud",
+    "local_ollama",
+    "local_lm_studio",
+    "local_llama_server",
+    "custom_local",
+    "anthropic",
+];
 const UI_LANGUAGES: &[&str] = &["en", "id"];
 const THEMES: &[&str] = &["dark", "light", "system"];
 const MIN_RETENTION_DAYS: i64 = 7;
@@ -195,6 +253,8 @@ pub(crate) fn validate_setting_value(
     match key {
         "stt_engine" => validate_enum(key, value, STT_ENGINES),
         "llm_engine" => validate_enum(key, value, LLM_ENGINES),
+        "llm_provider" => validate_enum(key, value, LLM_PROVIDERS),
+        "custom_stt_base_url" | "llm_base_url" => validate_optional_base_url(key, value),
         "language" => validate_enum(key, value, UI_LANGUAGES),
         "theme" => validate_enum(key, value, THEMES),
         "history_retention_days" => validate_history_retention_days(value),
@@ -217,9 +277,25 @@ pub(crate) fn validate_setting_value(
         | "per_app_mode"
         | "translation_enabled"
         | "auto_start"
-        | "auto_update" => validate_bool(key, value),
+        | "auto_update"
+        | "llm_reuse_stt_key"
+        | "hotwords_on_auto_all" => validate_bool(key, value),
+        k if ENCRYPTED_SETTING_KEYS.contains(&k) => {
+            validate_string_len(key, value, MAX_SETTING_STRING_LEN)?;
+            Ok(())
+        }
         _ => Ok(()),
     }
+}
+
+/// Accept empty string (use provider default) or a validated API base URL.
+fn validate_optional_base_url(key: &str, value: &Value) -> std::result::Result<(), AppError> {
+    let raw = validate_string_len(key, value, MAX_SETTING_STRING_LEN)?;
+    if raw.trim().is_empty() {
+        return Ok(());
+    }
+    crate::util::validate_api_base_url(raw)?;
+    Ok(())
 }
 
 /// Accept 0 (never prune) or a retention window from 7 to 3650 days.
@@ -276,7 +352,10 @@ fn validate_enum(key: &str, value: &Value, allowed: &[&str]) -> std::result::Res
 }
 
 /// Accept "auto" or a language code for `stt_language`.
-fn validate_language_or_auto(key: &str, value: &Value) -> std::result::Result<(), AppError> {
+pub(crate) fn validate_language_or_auto(
+    key: &str,
+    value: &Value,
+) -> std::result::Result<(), AppError> {
     if value.as_str() == Some("auto") {
         return Ok(());
     }
@@ -377,11 +456,11 @@ fn encode_setting_value(
     value: &Value,
     master_key: &[u8; 32],
 ) -> std::result::Result<String, AppError> {
-    if key == "groq_api_key" {
+    if ENCRYPTED_SETTING_KEYS.contains(&key) {
         // Prevent accidental type coercion from clearing the stored secret.
         let plain = value
             .as_str()
-            .ok_or_else(|| AppError::invalid_input("Setting 'groq_api_key' must be a string"))?;
+            .ok_or_else(|| AppError::invalid_input(format!("Setting '{key}' must be a string")))?;
         // Trim before encrypting: a pasted trailing space passes Test (which
         // trims) but breaks dictation auth. Empty stays empty.
         let enc = crate::crypto::encrypt_api_key(plain.trim(), master_key)?;
@@ -490,9 +569,20 @@ mod tests {
 
     #[test]
     fn validate_setting_accepts_valid_enum_values() {
-        assert!(validate_setting_value("stt_engine", &serde_json::json!("groq")).is_ok());
-        assert!(validate_setting_value("stt_engine", &serde_json::json!("whisper_cpp")).is_ok());
-        for engine in ["off", "ollama", "groq", "rule_based"] {
+        for engine in [
+            "groq",
+            "elevenlabs",
+            "deepgram",
+            "openai",
+            "custom_openai",
+            "whisper_cpp",
+        ] {
+            assert!(
+                validate_setting_value("stt_engine", &serde_json::json!(engine)).is_ok(),
+                "stt_engine {engine}"
+            );
+        }
+        for engine in ["off", "rule_based", "openai_compatible", "anthropic"] {
             assert!(
                 validate_setting_value("llm_engine", &serde_json::json!(engine)).is_ok(),
                 "llm_engine {engine}"

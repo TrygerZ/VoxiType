@@ -72,10 +72,36 @@ export interface UsageStats {
   total_sessions: number;
 }
 
-export type SttEngineId = "groq" | "whisper_cpp";
-export type LlmEngineId = "ollama" | "groq" | "rule_based";
+export type SttEngineId =
+  | "groq"
+  | "elevenlabs"
+  | "deepgram"
+  | "openai"
+  | "custom_openai"
+  | "whisper_cpp";
 
-export type SttLanguageId = "auto" | "id" | "en";
+export type LlmEngineId =
+  | "off"
+  | "rule_based"
+  | "openai_compatible"
+  | "anthropic";
+
+export type LlmProviderPresetId =
+  | "groq"
+  | "openai"
+  | "gemini"
+  | "openrouter"
+  | "deepseek"
+  | "mistral"
+  | "cerebras"
+  | "custom_cloud"
+  | "local_ollama"
+  | "local_lm_studio"
+  | "local_llama_server"
+  | "custom_local"
+  | "anthropic";
+
+export type SttLanguageId = string;
 
 export interface FileTranscriptionRequest {
   path: string;
@@ -135,13 +161,44 @@ export interface KnownSettings {
   onboarding_resume_step?: string | null;
   groq_api_key?: string;
   groq_api_key_set?: boolean;
+  elevenlabs_api_key?: string;
+  elevenlabs_api_key_set?: boolean;
+  deepgram_api_key?: string;
+  deepgram_api_key_set?: boolean;
+  openai_api_key?: string;
+  openai_api_key_set?: boolean;
+  custom_stt_api_key?: string;
+  custom_stt_api_key_set?: boolean;
+  anthropic_api_key?: string;
+  anthropic_api_key_set?: boolean;
+  gemini_api_key?: string;
+  gemini_api_key_set?: boolean;
+  openrouter_api_key?: string;
+  openrouter_api_key_set?: boolean;
+  deepseek_api_key?: string;
+  deepseek_api_key_set?: boolean;
+  mistral_api_key?: string;
+  mistral_api_key_set?: boolean;
+  cerebras_api_key?: string;
+  cerebras_api_key_set?: boolean;
+  custom_llm_api_key?: string;
+  custom_llm_api_key_set?: boolean;
+  groq_llm_api_key?: string;
+  groq_llm_api_key_set?: boolean;
+  openai_llm_api_key?: string;
+  openai_llm_api_key_set?: boolean;
   stt_engine?: string;
   stt_model?: string;
   stt_language?: string;
+  custom_stt_base_url?: string;
+  hotwords_on_auto_all?: boolean;
   whisper_cpp_binary_path?: string;
   whisper_cpp_model_path?: string;
   whisper_cpp_threads?: number;
   llm_engine?: string;
+  llm_provider?: LlmProviderPresetId | string;
+  llm_base_url?: string;
+  llm_reuse_stt_key?: boolean;
   llm_model?: string;
   active_mode?: string;
   language?: string;

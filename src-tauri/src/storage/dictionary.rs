@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 use super::db::Database;
 use crate::error::{AppError, Result};
 
+/// Sentinel language code for dictionary entries boosted across all STT languages.
+pub const UNIVERSAL_LANGUAGE: &str = "all";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DictionaryEntry {
     pub id: String,
@@ -205,6 +208,37 @@ impl<'a> DictionaryRepository<'a> {
                 "SELECT word FROM dictionary_entries WHERE is_active = 1 AND language = ?1",
             )?;
             let rows = stmt.query_map([language], |r| r.get::<_, String>(0))?;
+            Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+        })
+    }
+
+    /// Active hotwords for an STT request: always includes Universal (`"all"`)
+    /// words; on `"auto"` includes language-specific entries only when
+    /// `include_all_on_auto` is true.
+    pub fn get_hotwords_for_stt(
+        &self,
+        language: &str,
+        include_all_on_auto: bool,
+    ) -> Result<Vec<String>> {
+        let lang = language.trim();
+        let is_auto = lang.is_empty() || lang.eq_ignore_ascii_case("auto");
+        self.db.with_conn(|c| {
+            let sql = if is_auto && include_all_on_auto {
+                "SELECT DISTINCT word FROM dictionary_entries \
+                 WHERE is_active = 1 ORDER BY word COLLATE NOCASE ASC"
+            } else {
+                "SELECT DISTINCT word FROM dictionary_entries \
+                 WHERE is_active = 1 AND (language = ?1 OR language = ?2) \
+                 ORDER BY word COLLATE NOCASE ASC"
+            };
+            let mut stmt = c.prepare(sql)?;
+            let target = if is_auto { UNIVERSAL_LANGUAGE } else { lang };
+            let params: &[&dyn rusqlite::ToSql] = if is_auto && include_all_on_auto {
+                &[]
+            } else {
+                &[&target, &UNIVERSAL_LANGUAGE]
+            };
+            let rows = stmt.query_map(params, |r| r.get::<_, String>(0))?;
             Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
         })
     }

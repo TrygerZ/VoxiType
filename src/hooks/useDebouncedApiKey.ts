@@ -14,43 +14,51 @@ export interface DebouncedApiKey {
 
 async function persistApiKey(
   update: (key: string, value: unknown) => Promise<void>,
+  settingKey: string,
   value: string,
   savedLabel: string,
 ) {
   try {
-    await update("groq_api_key", value);
+    await update(settingKey, value);
     if (value.trim()) toast(savedLabel);
   } catch (e: unknown) {
     toast(formatTauriError(e), "error");
   }
 }
 
-// Holds the Groq API key in local state for responsive typing while debouncing
-// the encrypted persist. storeValue resyncs the field when the shared key
-// changes externally (initial load, or saved from another view).
+// Holds an encrypted provider API key in local state for responsive typing
+// while debouncing the persist. Resyncs when storeValue or settingKey changes.
 export function useDebouncedApiKey(
   storeValue: string,
   update: (key: string, value: unknown) => Promise<void>,
   savedLabel: string,
+  settingKey = "groq_api_key",
 ): DebouncedApiKey {
   const [localKey, setLocalKey] = useState(storeValue);
   const savedLabelRef = useRef(savedLabel);
   savedLabelRef.current = savedLabel;
   const lastPersistedRef = useRef<string | null>(null);
+  const prevSettingKeyRef = useRef(settingKey);
 
   useEffect(() => {
+    if (prevSettingKeyRef.current !== settingKey) {
+      prevSettingKeyRef.current = settingKey;
+      lastPersistedRef.current = null;
+      setLocalKey(storeValue);
+      return;
+    }
     if (storeValue === lastPersistedRef.current) {
       return;
     }
     setLocalKey(storeValue);
-  }, [storeValue]);
+  }, [settingKey, storeValue]);
 
   const persist = useCallback(
     (value: string) => {
       lastPersistedRef.current = value;
-      void persistApiKey(update, value, savedLabelRef.current);
+      void persistApiKey(update, settingKey, value, savedLabelRef.current);
     },
-    [update],
+    [update, settingKey],
   );
 
   const debouncedPersist = useMemo(
@@ -61,7 +69,7 @@ export function useDebouncedApiKey(
   useEffect(() => {
     return () => {
       // Flush, not cancel: a key typed within the debounce window must persist
-      // on unmount instead of being silently dropped.
+      // on unmount or provider switch instead of being silently dropped.
       debouncedPersist.flush();
     };
   }, [debouncedPersist]);

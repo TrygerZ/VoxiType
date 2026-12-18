@@ -1,5 +1,7 @@
 import { ArrowLeft, Check } from "lucide-react";
 
+import { getLanguageLabel } from "../../../lib/languages";
+import { getLlmPreset, getSttProvider } from "../../../lib/providers";
 import { Button } from "../../ui/Button";
 import { StepShell } from "../shared/StepShell";
 import type { Step, SttEngine, TFunc } from "../types";
@@ -15,8 +17,33 @@ interface Props {
   micDevice: string;
   sttEngine: SttEngine;
   sttLanguage: string;
+  llmEngine: string;
+  llmProvider: string;
+  llmModel: string;
   onBack: () => void;
   onFinish: () => void;
+}
+
+function formatLlmSummary(
+  llmEngine: string,
+  llmProvider: string,
+  llmModel: string,
+  t: TFunc,
+): string {
+  if (llmEngine === "rule_based") {
+    return t("settings.llm.engine_rule_based");
+  }
+  if (llmEngine === "anthropic") {
+    const base = t("settings.llm.engine_anthropic");
+    return llmModel ? `${base} (${llmModel})` : base;
+  }
+  if (llmEngine === "openai_compatible") {
+    const presetName =
+      getLlmPreset(llmProvider)?.name ??
+      t("settings.llm.engine_openai_compatible");
+    return llmModel ? `${presetName} (${llmModel})` : presetName;
+  }
+  return t("settings.llm.engine_off");
 }
 
 export function CompleteStep({
@@ -30,15 +57,22 @@ export function CompleteStep({
   micDevice,
   sttEngine,
   sttLanguage,
+  llmEngine,
+  llmProvider,
+  llmModel,
   onBack,
   onFinish,
 }: Props) {
   const sttLabel =
-    sttEngine === "groq"
-      ? t("onboarding.stt.groq.choice_title")
-      : t("onboarding.stt.offline.choice_title");
+    getSttProvider(sttEngine)?.name ??
+    (sttEngine === "whisper_cpp"
+      ? t("onboarding.stt.offline.choice_title")
+      : t("onboarding.stt.groq.choice_title"));
   const langLabel =
-    sttLanguage === "auto" ? t("onboarding.stt.language_auto") : sttLanguage;
+    sttLanguage === "auto"
+      ? t("onboarding.stt.language_auto")
+      : getLanguageLabel(sttLanguage);
+  const llmLabel = formatLlmSummary(llmEngine, llmProvider, llmModel, t);
   const modeLabel =
     hotkeyMode === "toggle"
       ? t("onboarding.step4.mode_toggle")
@@ -75,7 +109,7 @@ export function CompleteStep({
                 {t("onboarding.complete.summary_mic")}
               </dt>
               <dd className="truncate font-medium text-vx-text-primary">
-                {micDevice || "Default"}
+                {micDevice || t("home.default_mic")}
               </dd>
             </div>
             <div className="flex items-center justify-between gap-4">
@@ -84,6 +118,14 @@ export function CompleteStep({
               </dt>
               <dd className="truncate font-medium text-vx-text-primary">
                 {sttLabel} ({langLabel})
+              </dd>
+            </div>
+            <div className="flex items-center justify-between gap-4">
+              <dt className="text-vx-text-secondary">
+                {t("settings.llm.title")}
+              </dt>
+              <dd className="truncate font-medium text-vx-text-primary">
+                {llmLabel}
               </dd>
             </div>
             <div className="flex items-center justify-between gap-4">
@@ -102,13 +144,13 @@ export function CompleteStep({
             {t("onboarding.complete.next_title")}
           </p>
           <ol className="mt-2.5 flex flex-col gap-2">
-            <li className="flex gap-2.5 text-xs leading-relaxed text-vx-text-muted">
+            <li className="flex gap-2.5 text-xs leading-relaxed text-vx-text-secondary">
               <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-vx-semantic-success" />
               <span>
                 {t("onboarding.complete.next.tip1", { key: hotkeyDisplay })}
               </span>
             </li>
-            <li className="flex gap-2.5 text-xs leading-relaxed text-vx-text-muted">
+            <li className="flex gap-2.5 text-xs leading-relaxed text-vx-text-secondary">
               <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-vx-semantic-success" />
               <span>{t("onboarding.complete.next.tip2")}</span>
             </li>

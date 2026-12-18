@@ -1,6 +1,6 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { t } from "../../../lib/i18n";
 import * as tauri from "../../../lib/tauri";
@@ -15,13 +15,20 @@ describe("SttSetupStep", () => {
     busy: false,
     sttEngine: "groq" as const,
     sttLanguage: "auto",
+    sttModel: "whisper-large-v3-turbo",
+    customBaseUrl: "",
     apiKey: "",
+    apiKeySet: false,
+    aiFormat: "off" as const,
     whisperBinary: "",
     whisperModel: "",
     whisperThreads: 4,
     onEngineChange: vi.fn(),
     onLanguageChange: vi.fn(),
+    onModelIdChange: vi.fn(),
+    onCustomBaseUrlChange: vi.fn(),
     onApiKeyChange: vi.fn(),
+    onAiFormatChange: vi.fn(),
     onSave: vi.fn(),
     onThreadsChange: vi.fn(),
     onBinaryChange: vi.fn(),
@@ -30,7 +37,11 @@ describe("SttSetupStep", () => {
     onSkip: vi.fn(),
   };
 
-  it("exposes the language select with an accessible name", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("exposes the 30-language searchable combobox with an accessible name", () => {
     render(<SttSetupStep {...defaultProps} />);
 
     expect(
@@ -38,11 +49,11 @@ describe("SttSetupStep", () => {
     ).toBeInTheDocument();
   });
 
-  it("shows existing saved key badge when groqKeySet is true, tests with null, and wraps whisper.cpp guide in details", async () => {
+  it("shows existing saved key badge when apiKeySet is true, tests via testSttProvider, and wraps whisper.cpp guide in details", async () => {
     const user = userEvent.setup();
-    vi.mocked(tauri.testGroqApi).mockResolvedValueOnce(undefined);
+    vi.mocked(tauri.testSttProvider).mockResolvedValueOnce(undefined);
 
-    const { rerender } = render(<SttSetupStep {...defaultProps} groqKeySet />);
+    const { rerender } = render(<SttSetupStep {...defaultProps} apiKeySet />);
 
     expect(
       screen.getByText(/Existing key saved - leave blank to keep/i),
@@ -51,7 +62,12 @@ describe("SttSetupStep", () => {
     expect(testBtn).toBeEnabled();
     await user.click(testBtn);
     await waitFor(() => {
-      expect(tauri.testGroqApi).toHaveBeenCalledWith(null);
+      expect(tauri.testSttProvider).toHaveBeenCalledWith({
+        provider: "groq",
+        apiKey: null,
+        baseUrl: null,
+        model: "whisper-large-v3-turbo",
+      });
     });
 
     rerender(<SttSetupStep {...defaultProps} sttEngine="whisper_cpp" />);
@@ -112,12 +128,78 @@ describe("SttSetupStep", () => {
       <SttSetupStep
         {...defaultProps}
         apiKey=""
-        groqKeySet
+        apiKeySet
         onSave={onSave}
         onSkip={onSkip}
       />,
     );
     await user.click(screen.getByRole("button", { name: t("onboarding.stt.save") }));
     expect(onSave).toHaveBeenCalledTimes(2);
+  });
+
+  it("supports switching Cloud providers, validates Custom OpenAI Base URL, and toggles inline AI Formatting choices", async () => {
+    const user = userEvent.setup();
+    const onEngineChange = vi.fn();
+    const onAiFormatChange = vi.fn();
+    const onSave = vi.fn();
+
+    const { rerender } = render(
+      <SttSetupStep
+        {...defaultProps}
+        onEngineChange={onEngineChange}
+        onAiFormatChange={onAiFormatChange}
+        onSave={onSave}
+      />,
+    );
+
+    // Groq allows Follow Cloud Provider AI formatting
+    const cloudFormatRadio = screen.getByRole("radio", {
+      name: /Cloud LLM \(Groq\)/i,
+    });
+    expect(cloudFormatRadio).toBeEnabled();
+    await user.click(cloudFormatRadio);
+    expect(onAiFormatChange).toHaveBeenCalledWith("cloud");
+
+    // Switching to ElevenLabs disables Follow Cloud Provider
+    await user.click(screen.getByRole("button", { name: "ElevenLabs" }));
+    expect(onEngineChange).toHaveBeenCalledWith("elevenlabs");
+
+    rerender(
+      <SttSetupStep
+        {...defaultProps}
+        sttEngine="elevenlabs"
+        sttModel="scribe_v2"
+        onEngineChange={onEngineChange}
+        onAiFormatChange={onAiFormatChange}
+        onSave={onSave}
+      />,
+    );
+    expect(
+      screen.getByRole("radio", { name: /Cloud LLM/i }),
+    ).toBeDisabled();
+
+    // Custom OpenAI rejects non-HTTPS remote URL on Save
+    rerender(
+      <SttSetupStep
+        {...defaultProps}
+        sttEngine="custom_openai"
+        sttModel="whisper-1"
+        customBaseUrl="http://evil.example.com/v1"
+        onEngineChange={onEngineChange}
+        onAiFormatChange={onAiFormatChange}
+        onSave={onSave}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: t("onboarding.stt.save") }));
+    expect(onSave).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      t("validation.url_https_required"),
+    );
+
+    // Offline tab switches engine to whisper_cpp
+    await user.click(
+      screen.getByRole("tab", { name: t("onboarding.stt.tab_offline") }),
+    );
+    expect(onEngineChange).toHaveBeenCalledWith("whisper_cpp");
   });
 });

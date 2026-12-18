@@ -126,6 +126,134 @@ pub async fn read_body_capped(
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// Parse an HTTP/HTTPS URL after rejecting empty, control-character, or backslash inputs.
+fn parse_http_url(raw: &str) -> crate::error::Result<url::Url> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::invalid_input("API base URL cannot be empty"));
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(AppError::invalid_input(
+            "API base URL cannot contain control characters",
+        ));
+    }
+    if trimmed.contains('\\') {
+        return Err(AppError::invalid_input(
+            "API base URL cannot contain backslashes",
+        ));
+    }
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|e| AppError::invalid_input(format!("Invalid API base URL: {e}")))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(AppError::invalid_input(format!(
+            "Unsupported URL scheme '{}': only http and https are allowed",
+            parsed.scheme()
+        )));
+    }
+    Ok(parsed)
+}
+
+fn is_loopback_host(host: &url::Host<&str>) -> bool {
+    match host {
+        url::Host::Domain(domain) => domain.eq_ignore_ascii_case("localhost"),
+        url::Host::Ipv4(ip) => ip.is_loopback(),
+        url::Host::Ipv6(ip) => ip.is_loopback(),
+    }
+}
+
+fn is_forbidden_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    ip.is_unspecified() || ip.is_link_local() || ip.is_multicast() || ip.is_broadcast()
+}
+
+fn is_forbidden_ip_host(host: &url::Host<&str>) -> bool {
+    match host {
+        url::Host::Domain(_) => false,
+        url::Host::Ipv4(ip) => is_forbidden_ipv4(*ip),
+        url::Host::Ipv6(ip) => {
+            let is_link_local = (ip.segments()[0] & 0xffc0) == 0xfe80;
+            let mapped_forbidden = ip.to_ipv4_mapped().is_some_and(is_forbidden_ipv4);
+            ip.is_unspecified() || is_link_local || ip.is_multicast() || mapped_forbidden
+        }
+    }
+}
+
+/// Validate and normalize an API base URL against SSRF and cleartext leakage.
+pub fn validate_api_base_url(raw: &str) -> crate::error::Result<String> {
+    let parsed = parse_http_url(raw)?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(AppError::invalid_input(
+            "API base URL cannot contain credentials",
+        ));
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(AppError::invalid_input(
+            "API base URL cannot contain query parameters or fragments",
+        ));
+    }
+    let host = parsed
+        .host()
+        .ok_or_else(|| AppError::invalid_input("API base URL must include a host"))?;
+    if is_forbidden_ip_host(&host) {
+        return Err(AppError::invalid_input(
+            "API base URL cannot target unspecified, link-local, or multicast addresses",
+        ));
+    }
+    if parsed.scheme() == "http" && !is_loopback_host(&host) {
+        return Err(AppError::invalid_input(
+            "Non-loopback API base URLs must use https://",
+        ));
+    }
+    Ok(parsed.as_str().trim_end_matches('/').to_string())
+}
+
+/// Return true when `raw` parses as an `http://` or `https://` loopback URL.
+pub fn is_loopback_url(raw: &str) -> bool {
+    let Ok(parsed) = parse_http_url(raw) else {
+        return false;
+    };
+    parsed.host().is_some_and(|host| is_loopback_host(&host))
+}
+
+const API_MAX_REDIRECTS: usize = 5;
+
+fn is_same_origin(a: &url::Url, b: &url::Url) -> bool {
+    a.scheme() == b.scheme()
+        && a.host() == b.host()
+        && a.port_or_known_default() == b.port_or_known_default()
+}
+
+fn same_origin_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() > API_MAX_REDIRECTS {
+            return attempt.error("too many redirects");
+        }
+        let Some(previous) = attempt.previous().last() else {
+            return attempt.stop();
+        };
+        if !is_same_origin(previous, attempt.url()) {
+            return attempt.error("cross-origin redirect blocked");
+        }
+        attempt.follow()
+    })
+}
+
+/// Shared HTTP client that forbids cross-origin redirects so API credential
+/// headers (`Authorization`, `xi-api-key`, `x-api-key`) cannot leak.
+pub fn api_http_client() -> crate::error::Result<reqwest::Client> {
+    static CLIENT: OnceLock<std::result::Result<reqwest::Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .connect_timeout(DEFAULT_CONNECT_TIMEOUT)
+                .timeout(DEFAULT_REQUEST_TIMEOUT)
+                .redirect(same_origin_redirect_policy())
+                .build()
+                .map_err(|e| e.to_string())
+        })
+        .clone()
+        .map_err(|e| AppError::internal(format!("Failed to build API HTTP client: {e}")))
+}
+
 /// Maximum length of upstream error-body text kept in an error message.
 /// Upstream bodies are untrusted (format can change, may echo request
 /// context), so they are capped before being embedded in logs or IPC events.

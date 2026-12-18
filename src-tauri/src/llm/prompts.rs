@@ -10,9 +10,62 @@ or explain the text. If the input contains a question, preserve it verbatim in t
 do NOT answer it. Output ONLY the raw reformatted text with no preamble or trailing commentary. \
 You MUST NOT translate the input text to another language under any circumstances.";
 
+const GENERIC_SAME_LANGUAGE: &str = "the same language as the input dictated text";
+
+const CATALOG_LANGUAGES: &[(&str, &str)] = &[
+    ("id", "Indonesian"),
+    ("en", "English"),
+    ("ms", "Malay"),
+    ("zh", "Chinese"),
+    ("ja", "Japanese"),
+    ("ko", "Korean"),
+    ("es", "Spanish"),
+    ("fr", "French"),
+    ("de", "German"),
+    ("pt", "Portuguese"),
+    ("it", "Italian"),
+    ("nl", "Dutch"),
+    ("ru", "Russian"),
+    ("ar", "Arabic"),
+    ("hi", "Hindi"),
+    ("th", "Thai"),
+    ("vi", "Vietnamese"),
+    ("tl", "Tagalog"),
+    ("tr", "Turkish"),
+    ("pl", "Polish"),
+    ("uk", "Ukrainian"),
+    ("sv", "Swedish"),
+    ("da", "Danish"),
+    ("no", "Norwegian"),
+    ("fi", "Finnish"),
+    ("cs", "Czech"),
+    ("el", "Greek"),
+    ("he", "Hebrew"),
+    ("ro", "Romanian"),
+    ("hu", "Hungarian"),
+];
+
+fn is_unresolved_language(lang_code: &str) -> bool {
+    let trimmed = lang_code.trim();
+    trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("auto")
+        || trimmed.eq_ignore_ascii_case("unknown")
+        || trimmed.eq_ignore_ascii_case("all")
+}
+
+fn lookup_catalog_language(lang_code: &str) -> Option<&'static str> {
+    let trimmed = lang_code.trim();
+    CATALOG_LANGUAGES
+        .iter()
+        .find(|&&(code, name)| {
+            trimmed.eq_ignore_ascii_case(code) || trimmed.eq_ignore_ascii_case(name)
+        })
+        .map(|&(_, name)| name)
+}
+
 fn language_clause(language: &str) -> String {
     let lang = map_language_name(language);
-    if lang == "the same language as the input dictated text" {
+    if lang == GENERIC_SAME_LANGUAGE {
         "The output MUST be in the exact same language as the input dictated text.".to_string()
     } else {
         format!("The detected language is {lang}. The output MUST remain in {lang}. Do NOT translate to any other language.")
@@ -21,7 +74,7 @@ fn language_clause(language: &str) -> String {
 
 pub fn format_user_prefix(language: &str) -> String {
     match map_language_name(language) {
-        "the same language as the input dictated text" => {
+        GENERIC_SAME_LANGUAGE => {
             "Do NOT translate. Output in the exact same language as the input text.".to_string()
         }
         lang => format!("The input is in {lang}. Format it in {lang} ONLY. Do NOT translate:"),
@@ -36,19 +89,10 @@ pub fn translation_user_prefix() -> &'static str {
 }
 
 fn map_language_name(lang_code: &str) -> &str {
-    match lang_code.to_lowercase().as_str() {
-        "id" | "indonesian" => "Indonesian",
-        "en" | "english" => "English",
-        other
-            if other.trim().is_empty()
-                || other == "auto"
-                || other == "unknown"
-                || other.is_empty() =>
-        {
-            "the same language as the input dictated text"
-        }
-        _ => lang_code,
+    if is_unresolved_language(lang_code) {
+        return GENERIC_SAME_LANGUAGE;
     }
+    lookup_catalog_language(lang_code).unwrap_or(lang_code)
 }
 
 /// Resolve the system prompt for a given mode, preserving the source language.
@@ -92,12 +136,12 @@ Output ONLY the translated text, no preamble or commentary."
 /// detect the input language; the generic wording used by formatting prompts
 /// ("the same language as the input dictated text") would be nonsensical here.
 fn translation_source_name(source: &str) -> String {
-    match source.trim().to_lowercase().as_str() {
-        "id" | "indonesian" => "Indonesian".to_string(),
-        "en" | "english" => "English".to_string(),
-        "" | "auto" | "unknown" => "the automatically detected input language".to_string(),
-        other => other.to_string(),
+    if is_unresolved_language(source) {
+        return "the automatically detected input language".to_string();
     }
+    lookup_catalog_language(source)
+        .unwrap_or_else(|| source.trim())
+        .to_string()
 }
 
 #[cfg(test)]

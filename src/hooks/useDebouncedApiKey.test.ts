@@ -76,4 +76,32 @@ describe("useDebouncedApiKey", () => {
 
     expect(result.current.localKey).toBe("gsk_external_reload");
   });
+
+  it("persists to custom settingKey and flushes/resets cleanly when settingKey changes", () => {
+    const update = vi.fn().mockResolvedValue(undefined);
+    const { result, rerender } = renderHook(
+      ({ storeValue, settingKey }) =>
+        useDebouncedApiKey(storeValue, update, "Saved", settingKey),
+      { initialProps: { storeValue: "", settingKey: "elevenlabs_api_key" } },
+    );
+
+    act(() => {
+      result.current.onKeyChange("xi-secret-1");
+    });
+    expect(result.current.localKey).toBe("xi-secret-1");
+
+    // Switching provider flushes pending key to old settingKey and resets localKey for new provider
+    rerender({ storeValue: "", settingKey: "deepgram_api_key" });
+
+    expect(update).toHaveBeenCalledWith("elevenlabs_api_key", "xi-secret-1");
+    expect(result.current.localKey).toBe("");
+
+    act(() => {
+      result.current.onKeyChange("dg-secret-2");
+    });
+    act(() => {
+      vi.advanceTimersByTime(600);
+    });
+    expect(update).toHaveBeenCalledWith("deepgram_api_key", "dg-secret-2");
+  });
 });

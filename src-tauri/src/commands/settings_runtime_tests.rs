@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use crate::commands::per_app::validate_per_app_mode;
 use crate::commands::runtime::{
     active_mode_from_settings, build_dictation_history_entry, llm_configs_from_settings,
-    SettingsSnapshot,
+    stt_configs_from_settings, SettingsSnapshot,
 };
 use crate::commands::settings::validate_setting_value;
 use crate::error::ErrorCode;
@@ -130,27 +130,136 @@ fn llm_model_rejects_empty_and_whitespace() {
 }
 
 #[test]
-fn llm_configs_apply_custom_groq_model_and_guard_legacy_ollama_seed_and_blanks() {
+fn llm_configs_resolve_presets_models_and_reuse_stt_key() {
     let state = test_state();
+    let enc = |plain: &str| crate::crypto::encrypt_api_key(plain, &state.master_key).unwrap();
 
-    // Explicit Groq model is propagated to GroqLlmConfig.
-    let custom_snapshot =
-        snapshot_with(&[("llm_model", serde_json::json!("llama-3.3-70b-versatile"))]);
-    let (ollama_custom, groq_custom) = llm_configs_from_settings(&state, &custom_snapshot);
-    assert_eq!(ollama_custom.model, "llama-3.3-70b-versatile");
-    assert_eq!(groq_custom.model, "llama-3.3-70b-versatile");
+    // Groq preset with llm_reuse_stt_key=true reads groq_api_key and custom model.
+    let groq_reuse = snapshot_with(&[
+        ("llm_provider", serde_json::json!("groq")),
+        ("llm_model", serde_json::json!("llama-3.3-70b-versatile")),
+        ("llm_reuse_stt_key", serde_json::json!(true)),
+        ("groq_api_key", serde_json::json!(enc("stt-groq-key"))),
+        ("groq_llm_api_key", serde_json::json!(enc("dedicated-groq"))),
+    ]);
+    let (openai, anthropic) = llm_configs_from_settings(&state, &groq_reuse).unwrap();
+    assert_eq!(openai.base_url, "https://api.groq.com/openai/v1");
+    assert_eq!(openai.model, "llama-3.3-70b-versatile");
+    assert_eq!(openai.api_key, "stt-groq-key");
+    assert!(!openai.is_local);
+    // OpenAI-compatible model must not bleed into Anthropic override config.
+    assert_eq!(anthropic.model, "claude-haiku-4-5");
 
-    // Legacy v0.8.0 seeded Ollama default "qwen2.5:3b" must not break Groq LLM.
-    let seeded_snapshot = snapshot_with(&[("llm_model", serde_json::json!("qwen2.5:3b"))]);
-    let (ollama_seeded, groq_seeded) = llm_configs_from_settings(&state, &seeded_snapshot);
-    assert_eq!(ollama_seeded.model, "qwen2.5:3b");
-    assert_eq!(groq_seeded.model, "llama-3.1-8b-instant");
+    // Groq preset with llm_reuse_stt_key=false reads dedicated groq_llm_api_key.
+    let groq_dedicated = snapshot_with(&[
+        ("llm_provider", serde_json::json!("groq")),
+        ("llm_model", serde_json::json!("   ")),
+        ("llm_reuse_stt_key", serde_json::json!(false)),
+        ("groq_api_key", serde_json::json!(enc("stt-groq-key"))),
+        ("groq_llm_api_key", serde_json::json!(enc("dedicated-groq"))),
+    ]);
+    let (openai_ded, anthropic_blank) = llm_configs_from_settings(&state, &groq_dedicated).unwrap();
+    assert_eq!(openai_ded.model, "llama-3.1-8b-instant");
+    assert_eq!(openai_ded.api_key, "dedicated-groq");
+    assert_eq!(anthropic_blank.model, "claude-haiku-4-5");
 
-    // Legacy blank llm_model defensively falls back to each engine's default.
-    let blank_snapshot = snapshot_with(&[("llm_model", serde_json::json!("   "))]);
-    let (ollama_blank, groq_blank) = llm_configs_from_settings(&state, &blank_snapshot);
-    assert_eq!(ollama_blank.model, "qwen2.5:3b");
-    assert_eq!(groq_blank.model, "llama-3.1-8b-instant");
+    // OpenAI preset toggles between openai_api_key and openai_llm_api_key.
+    let openai_reuse = snapshot_with(&[
+        ("llm_provider", serde_json::json!("openai")),
+        ("llm_reuse_stt_key", serde_json::json!(true)),
+        ("openai_api_key", serde_json::json!(enc("stt-openai-key"))),
+        (
+            "openai_llm_api_key",
+            serde_json::json!(enc("dedicated-openai")),
+        ),
+    ]);
+    let (oai_r, _) = llm_configs_from_settings(&state, &openai_reuse).unwrap();
+    assert_eq!(oai_r.api_key, "stt-openai-key");
+    assert_eq!(oai_r.base_url, "https://api.openai.com/v1");
+
+    let openai_ded = snapshot_with(&[
+        ("llm_provider", serde_json::json!("openai")),
+        ("llm_reuse_stt_key", serde_json::json!(false)),
+        ("openai_api_key", serde_json::json!(enc("stt-openai-key"))),
+        (
+            "openai_llm_api_key",
+            serde_json::json!(enc("dedicated-openai")),
+        ),
+    ]);
+    let (oai_d, _) = llm_configs_from_settings(&state, &openai_ded).unwrap();
+    assert_eq!(oai_d.api_key, "dedicated-openai");
+
+    // Local preset marks is_local=true and uses preset default URL.
+    let local_snap = snapshot_with(&[
+        ("llm_provider", serde_json::json!("local_ollama")),
+        ("llm_model", serde_json::json!("")),
+    ]);
+    let (local_cfg, _) = llm_configs_from_settings(&state, &local_snap).unwrap();
+    assert!(local_cfg.is_local);
+    assert_eq!(local_cfg.base_url, "http://localhost:11434/v1");
+    assert_eq!(local_cfg.model, "qwen2.5:3b");
+
+    // Global Anthropic settings overridden to OpenAI-compatible must fall back to Groq preset,
+    // not leave an empty base URL or forward a Claude model to OpenAI-compatible endpoints.
+    let anthropic_global = snapshot_with(&[
+        ("llm_engine", serde_json::json!("anthropic")),
+        ("llm_provider", serde_json::json!("anthropic")),
+        ("llm_base_url", serde_json::json!("")),
+        ("llm_model", serde_json::json!("claude-sonnet-4-5")),
+        ("llm_reuse_stt_key", serde_json::json!(true)),
+        ("groq_api_key", serde_json::json!(enc("stt-groq-key"))),
+        ("anthropic_api_key", serde_json::json!(enc("ant-key"))),
+    ]);
+    let (compat_override, ant_cfg) = llm_configs_from_settings(&state, &anthropic_global).unwrap();
+    assert_eq!(compat_override.provider_id, "groq");
+    assert_eq!(compat_override.base_url, "https://api.groq.com/openai/v1");
+    assert_eq!(compat_override.model, "llama-3.1-8b-instant");
+    assert_eq!(compat_override.api_key, "stt-groq-key");
+    assert_eq!(ant_cfg.model, "claude-sonnet-4-5");
+    assert_eq!(ant_cfg.api_key, "ant-key");
+}
+
+#[test]
+fn stt_configs_fall_back_to_target_default_model_on_cross_provider_override() {
+    use crate::stt::SttEngineKind;
+
+    let state = test_state();
+    let enc = |plain: &str| crate::crypto::encrypt_api_key(plain, &state.master_key).unwrap();
+
+    // Global Groq settings with Whisper model overridden to Deepgram/ElevenLabs/OpenAI
+    let groq_global = snapshot_with(&[
+        ("stt_engine", serde_json::json!("groq")),
+        ("stt_model", serde_json::json!("whisper-large-v3")),
+        ("groq_api_key", serde_json::json!(enc("gsk-1"))),
+        ("deepgram_api_key", serde_json::json!(enc("dg-1"))),
+        ("elevenlabs_api_key", serde_json::json!(enc("xi-1"))),
+        ("openai_api_key", serde_json::json!(enc("sk-1"))),
+    ]);
+    let groq_cfg = stt_configs_from_settings(&state, &groq_global, SttEngineKind::Groq).unwrap();
+    assert_eq!(groq_cfg.groq.model, "whisper-large-v3");
+
+    let dg_cfg = stt_configs_from_settings(&state, &groq_global, SttEngineKind::Deepgram).unwrap();
+    assert_eq!(dg_cfg.deepgram.model, "nova-3");
+    assert_eq!(dg_cfg.deepgram.api_key, "dg-1");
+
+    let el_cfg =
+        stt_configs_from_settings(&state, &groq_global, SttEngineKind::ElevenLabs).unwrap();
+    assert_eq!(el_cfg.elevenlabs.model, "scribe_v2");
+
+    let oai_cfg = stt_configs_from_settings(&state, &groq_global, SttEngineKind::OpenAi).unwrap();
+    assert_eq!(oai_cfg.openai.model, "gpt-4o-mini-transcribe");
+
+    // Reverse: global Deepgram settings overridden to Groq falls back to Groq default model.
+    let dg_global = snapshot_with(&[
+        ("stt_engine", serde_json::json!("deepgram")),
+        ("stt_model", serde_json::json!("nova-2")),
+        ("groq_api_key", serde_json::json!(enc("gsk-1"))),
+        ("deepgram_api_key", serde_json::json!(enc("dg-1"))),
+    ]);
+    let groq_override = stt_configs_from_settings(&state, &dg_global, SttEngineKind::Groq).unwrap();
+    assert_eq!(groq_override.groq.model, "whisper-large-v3-turbo");
+    let dg_same = stt_configs_from_settings(&state, &dg_global, SttEngineKind::Deepgram).unwrap();
+    assert_eq!(dg_same.deepgram.model, "nova-2");
 }
 
 #[test]

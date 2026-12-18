@@ -3,6 +3,7 @@ import { useT } from "../../lib/i18n";
 import { getBooleanSetting, getStringSetting } from "../../lib/settingsGuards";
 import { usePlatform } from "../../lib/usePlatform";
 import { useSettingsStore } from "../../stores/settingsStore";
+import { LanguageSelect } from "../ui/LanguageSelect";
 import { Select } from "../ui/Select";
 import { Switch } from "../ui/Switch";
 import { SettingsGroup, SettingsHeader, SettingsRow } from "./SettingsLayout";
@@ -73,20 +74,16 @@ export function ModesTab() {
           />
         </SettingsRow>
         <SettingsRow label={t("settings.modes.target")}>
-          <Select
-            aria-label={t("settings.modes.target")}
+          <LanguageSelect
+            ariaLabel={t("settings.modes.target")}
             disabled={!translationOn}
-            options={[
-              { value: "en", label: "English" },
-              { value: "id", label: "Bahasa Indonesia" },
-            ]}
+            includeAuto={false}
+            includeUniversal={false}
             value={getStringSetting(settings.translation_target, "en")}
-            onChange={(e) =>
-              void invokeAction(() =>
-                update("translation_target", e.target.value),
-              )
+            onChange={(nextTarget) =>
+              void invokeAction(() => update("translation_target", nextTarget))
             }
-            className="w-full sm:w-44 disabled:cursor-not-allowed disabled:opacity-50"
+            className="w-full sm:w-56"
           />
         </SettingsRow>
       </SettingsGroup>

@@ -13,13 +13,17 @@ use crate::audio::{has_enough_voice, AudioConfig, TARGET_SAMPLE_RATE};
 use crate::error::{AppError, Result};
 use crate::injection::HybridInjector;
 use crate::llm::{
-    GroqLlmConfig, LlmEngineKind, LlmFactory, LlmMode, OllamaConfig, RuleBasedConfig,
+    AnthropicLlmConfig, LlmEngineKind, LlmFactory, LlmMode, OpenAiCompatLlmConfig, RuleBasedConfig,
 };
 use crate::pipeline::{batch, PipelineOrchestrator};
 use crate::storage::{
     Database, DictionaryRepository, HistoryRepository, SettingsManager, TranscriptionEntry,
 };
-use crate::stt::{GroqSttConfig, SttConfig, SttEngineKind, SttFactory, WhisperCppConfig};
+use crate::stt::openai_stt::DEFAULT_OPENAI_STT_BASE_URL;
+use crate::stt::{
+    DeepgramSttConfig, ElevenLabsSttConfig, GroqSttConfig, OpenAiSttConfig, SttConfig,
+    SttEngineKind, SttFactory, WhisperCppConfig,
+};
 use crate::util::MutexExt;
 use crate::{events, AppStateInner};
 
@@ -135,6 +139,15 @@ fn decrypt_api_key_str(raw: &str, master_key: &[u8; 32]) -> Result<String> {
     Ok(decrypted.trim().to_string())
 }
 
+pub fn decrypted_secret_from_settings(
+    state: &AppStateInner,
+    settings: &SettingsSnapshot,
+    key: &str,
+) -> Result<String> {
+    let raw = settings.string(key, "");
+    decrypt_api_key_str(&raw, &state.master_key)
+}
+
 pub fn decrypted_api_key(state: &AppStateInner) -> Result<String> {
     let raw = string_setting(&state.db, "groq_api_key", "");
     decrypt_api_key_str(&raw, &state.master_key)
@@ -144,8 +157,7 @@ pub fn decrypted_api_key_from_settings(
     state: &AppStateInner,
     settings: &SettingsSnapshot,
 ) -> Result<String> {
-    let raw = settings.string("groq_api_key", "");
-    decrypt_api_key_str(&raw, &state.master_key)
+    decrypted_secret_from_settings(state, settings, "groq_api_key")
 }
 
 /// whisper.cpp `-t` thread flag bounds. A stored out-of-range value (legacy
@@ -220,30 +232,126 @@ pub fn build_stt(state: &AppStateInner) -> Result<Arc<dyn crate::stt::SttEngine>
     build_stt_from_settings(state, &settings)
 }
 
-fn normalize_stt_model(model: String) -> String {
-    if model == "small" || model.trim().is_empty() {
-        "whisper-large-v3-turbo".to_string()
-    } else {
-        model
+pub(crate) struct SttConfigs {
+    pub(crate) groq: GroqSttConfig,
+    pub(crate) elevenlabs: ElevenLabsSttConfig,
+    pub(crate) deepgram: DeepgramSttConfig,
+    pub(crate) openai: OpenAiSttConfig,
+    pub(crate) whisper_cpp: WhisperCppConfig,
+}
+
+fn default_stt_model(kind: SttEngineKind) -> &'static str {
+    match kind {
+        SttEngineKind::Groq => "whisper-large-v3-turbo",
+        SttEngineKind::ElevenLabs => "scribe_v2",
+        SttEngineKind::Deepgram => "nova-3",
+        SttEngineKind::OpenAi => "gpt-4o-mini-transcribe",
+        SttEngineKind::CustomOpenAi | SttEngineKind::WhisperCpp => "",
     }
 }
 
-fn stt_configs_from_settings(
+fn resolve_stt_model(kind: SttEngineKind, raw: &str) -> String {
+    let trimmed = raw.trim();
+    if kind == SttEngineKind::Groq && (trimmed.is_empty() || trimmed == "small") {
+        return default_stt_model(kind).to_string();
+    }
+    if trimmed.is_empty() {
+        default_stt_model(kind).to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn stt_api_key_setting(kind: SttEngineKind) -> Option<&'static str> {
+    match kind {
+        SttEngineKind::Groq => Some("groq_api_key"),
+        SttEngineKind::ElevenLabs => Some("elevenlabs_api_key"),
+        SttEngineKind::Deepgram => Some("deepgram_api_key"),
+        SttEngineKind::OpenAi => Some("openai_api_key"),
+        SttEngineKind::CustomOpenAi => Some("custom_stt_api_key"),
+        SttEngineKind::WhisperCpp => None,
+    }
+}
+
+pub(crate) fn stt_configs_from_settings(
     state: &AppStateInner,
     settings: &SettingsSnapshot,
     kind: SttEngineKind,
-) -> Result<(GroqSttConfig, WhisperCppConfig)> {
-    let api_key = match kind {
-        SttEngineKind::Groq => decrypted_api_key_from_settings(state, settings)?,
-        SttEngineKind::WhisperCpp => String::new(),
+) -> Result<SttConfigs> {
+    let api_key = match stt_api_key_setting(kind) {
+        Some(setting_key) => decrypted_secret_from_settings(state, settings, setting_key)?,
+        None => String::new(),
     };
-    let groq = GroqSttConfig {
-        api_key,
-        model: normalize_stt_model(settings.string("stt_model", "whisper-large-v3-turbo")),
-        language: settings.string("stt_language", "auto"),
-        ..Default::default()
+    let configured_kind = stt_engine_kind(&settings.string("stt_engine", "groq")).ok();
+    // Only apply the global stt_model when the target engine matches the active
+    // dictation engine (or CustomOpenAi). Overriding STT in File Transcription
+    // otherwise forwards e.g. Groq's Whisper model to Deepgram or ElevenLabs.
+    let raw_model = if configured_kind == Some(kind) || kind == SttEngineKind::CustomOpenAi {
+        settings.string("stt_model", "")
+    } else {
+        String::new()
     };
-    Ok((groq, whisper_cpp_config_from_settings(settings)))
+    let model = resolve_stt_model(kind, &raw_model);
+    let is_custom = kind == SttEngineKind::CustomOpenAi;
+    let openai_base_url = if is_custom {
+        settings.string("custom_stt_base_url", "")
+    } else {
+        DEFAULT_OPENAI_STT_BASE_URL.to_string()
+    };
+
+    Ok(SttConfigs {
+        groq: GroqSttConfig {
+            api_key: if kind == SttEngineKind::Groq {
+                api_key.clone()
+            } else {
+                String::new()
+            },
+            model: model.clone(),
+            language: settings.string("stt_language", "auto"),
+            ..Default::default()
+        },
+        elevenlabs: ElevenLabsSttConfig {
+            api_key: if kind == SttEngineKind::ElevenLabs {
+                api_key.clone()
+            } else {
+                String::new()
+            },
+            model: model.clone(),
+        },
+        deepgram: DeepgramSttConfig {
+            api_key: if kind == SttEngineKind::Deepgram {
+                api_key.clone()
+            } else {
+                String::new()
+            },
+            model: model.clone(),
+        },
+        openai: OpenAiSttConfig {
+            api_key: if matches!(kind, SttEngineKind::OpenAi | SttEngineKind::CustomOpenAi) {
+                api_key
+            } else {
+                String::new()
+            },
+            model,
+            base_url: openai_base_url,
+            is_custom,
+        },
+        whisper_cpp: whisper_cpp_config_from_settings(settings),
+    })
+}
+
+fn active_stt_cache_fields(kind: SttEngineKind, configs: &SttConfigs) -> (&str, &str, &str) {
+    match kind {
+        SttEngineKind::Groq => (&configs.groq.api_key, &configs.groq.model, ""),
+        SttEngineKind::ElevenLabs => (&configs.elevenlabs.api_key, &configs.elevenlabs.model, ""),
+        SttEngineKind::Deepgram => (&configs.deepgram.api_key, &configs.deepgram.model, ""),
+        SttEngineKind::OpenAi | SttEngineKind::CustomOpenAi => (
+            &configs.openai.api_key,
+            &configs.openai.model,
+            &configs.openai.base_url,
+        ),
+        SttEngineKind::WhisperCpp => ("", "", ""),
+    }
 }
 
 pub fn build_stt_from_settings(
@@ -251,11 +359,12 @@ pub fn build_stt_from_settings(
     settings: &SettingsSnapshot,
 ) -> Result<Arc<dyn crate::stt::SttEngine>> {
     let kind = stt_engine_kind(&settings.string("stt_engine", "groq"))?;
-    let (groq, whisper_cpp) = stt_configs_from_settings(state, settings, kind)?;
+    let configs = stt_configs_from_settings(state, settings, kind)?;
     if kind == SttEngineKind::WhisperCpp {
-        verify_whisper_binary(state, &whisper_cpp)?;
+        verify_whisper_binary(state, &configs.whisper_cpp)?;
     }
-    let cache_key = stt_cache_key(kind, &groq.api_key, &groq.model, &whisper_cpp);
+    let (api_key, model, base_url) = active_stt_cache_fields(kind, &configs);
+    let cache_key = stt_cache_key(kind, api_key, model, base_url, &configs.whisper_cpp);
 
     let mut cache = state.stt_engine.lock_recover();
     if let Some((cached_kind, cached_key, cached_engine)) = &*cache {
@@ -264,9 +373,62 @@ pub fn build_stt_from_settings(
         }
     }
 
-    let new_engine = SttFactory::create(kind, groq, whisper_cpp)?;
+    let new_engine = SttFactory::create(
+        kind,
+        configs.groq,
+        configs.elevenlabs,
+        configs.deepgram,
+        configs.openai,
+        configs.whisper_cpp,
+    )?;
     *cache = Some((kind, cache_key, new_engine.clone()));
     Ok(new_engine)
+}
+
+fn validate_stt_configs(
+    state: &AppStateInner,
+    kind: SttEngineKind,
+    configs: &SttConfigs,
+) -> Result<()> {
+    match kind {
+        SttEngineKind::Groq if configs.groq.api_key.trim().is_empty() => {
+            Err(AppError::api_key_missing("Groq API key is not set"))
+        }
+        SttEngineKind::ElevenLabs if configs.elevenlabs.api_key.trim().is_empty() => {
+            Err(AppError::api_key_missing("ElevenLabs API key is not set"))
+        }
+        SttEngineKind::Deepgram if configs.deepgram.api_key.trim().is_empty() => {
+            Err(AppError::api_key_missing("Deepgram API key is not set"))
+        }
+        SttEngineKind::OpenAi if configs.openai.api_key.trim().is_empty() => {
+            Err(AppError::api_key_missing("OpenAI API key is not set"))
+        }
+        SttEngineKind::CustomOpenAi => {
+            crate::util::validate_api_base_url(&configs.openai.base_url)?;
+            if configs.openai.model.trim().is_empty() {
+                return Err(AppError::invalid_input("Custom STT model cannot be empty"));
+            }
+            Ok(())
+        }
+        SttEngineKind::WhisperCpp => {
+            verify_whisper_binary(state, &configs.whisper_cpp)?;
+            crate::stt::whisper_cpp::validate_config(&configs.whisper_cpp)
+        }
+        SttEngineKind::Groq
+        | SttEngineKind::ElevenLabs
+        | SttEngineKind::Deepgram
+        | SttEngineKind::OpenAi => Ok(()),
+    }
+}
+
+/// Validate that the selected STT engine has required credentials / config.
+pub(crate) fn validate_stt_setup_for_kind(
+    state: &AppStateInner,
+    settings: &SettingsSnapshot,
+    kind: SttEngineKind,
+) -> Result<()> {
+    let configs = stt_configs_from_settings(state, settings, kind)?;
+    validate_stt_configs(state, kind, &configs)
 }
 
 /// Build an engine of an explicit kind, bypassing the dictation cache so a
@@ -279,18 +441,16 @@ pub fn build_stt_for_kind(
     settings: &SettingsSnapshot,
     kind: SttEngineKind,
 ) -> Result<Arc<dyn crate::stt::SttEngine>> {
-    let (groq, whisper_cpp) = stt_configs_from_settings(state, settings, kind)?;
-    match kind {
-        SttEngineKind::Groq if groq.api_key.trim().is_empty() => {
-            return Err(AppError::api_key_missing("Groq API key is not set"))
-        }
-        SttEngineKind::WhisperCpp => {
-            verify_whisper_binary(state, &whisper_cpp)?;
-            crate::stt::whisper_cpp::validate_config(&whisper_cpp)?;
-        }
-        SttEngineKind::Groq => {}
-    }
-    SttFactory::create(kind, groq, whisper_cpp)
+    let configs = stt_configs_from_settings(state, settings, kind)?;
+    validate_stt_configs(state, kind, &configs)?;
+    SttFactory::create(
+        kind,
+        configs.groq,
+        configs.elevenlabs,
+        configs.deepgram,
+        configs.openai,
+        configs.whisper_cpp,
+    )
 }
 
 /// Map a stored `stt_engine` string to its engine kind. An unknown value is an
@@ -299,6 +459,10 @@ pub fn build_stt_for_kind(
 fn stt_engine_kind(value: &str) -> Result<SttEngineKind> {
     match value {
         "groq" => Ok(SttEngineKind::Groq),
+        "elevenlabs" => Ok(SttEngineKind::ElevenLabs),
+        "deepgram" => Ok(SttEngineKind::Deepgram),
+        "openai" => Ok(SttEngineKind::OpenAi),
+        "custom_openai" => Ok(SttEngineKind::CustomOpenAi),
         "whisper_cpp" => Ok(SttEngineKind::WhisperCpp),
         other => Err(AppError::invalid_input(format!(
             "Unknown stt_engine '{other}'"
@@ -314,14 +478,26 @@ fn stt_cache_key(
     kind: SttEngineKind,
     api_key: &str,
     model: &str,
+    base_url: &str,
     whisper_cpp: &WhisperCppConfig,
 ) -> String {
     match kind {
-        SttEngineKind::Groq => format!("{}|{}", api_key_digest(api_key), model),
         SttEngineKind::WhisperCpp => format!(
             "{}|{}|{}",
             whisper_cpp.binary_path, whisper_cpp.model_path, whisper_cpp.threads
         ),
+        SttEngineKind::Groq
+        | SttEngineKind::ElevenLabs
+        | SttEngineKind::Deepgram
+        | SttEngineKind::OpenAi
+        | SttEngineKind::CustomOpenAi => {
+            format!(
+                "{kind:?}|{}|{}|{}",
+                api_key_digest(api_key),
+                model,
+                base_url
+            )
+        }
     }
 }
 
@@ -337,13 +513,13 @@ pub fn build_llm(state: &AppStateInner) -> Result<Arc<dyn crate::llm::LlmFormatt
 }
 
 /// Map a stored `llm_engine` string to its engine kind. An unknown value is an
-/// error, never a silent fallback to Ollama.
+/// error, never a silent fallback.
 fn llm_engine_kind(value: &str) -> Result<LlmEngineKind> {
     match value {
         "off" => Ok(LlmEngineKind::Off),
-        "groq" => Ok(LlmEngineKind::Groq),
         "rule_based" => Ok(LlmEngineKind::RuleBased),
-        "ollama" => Ok(LlmEngineKind::Ollama),
+        "openai_compatible" => Ok(LlmEngineKind::OpenAiCompatible),
+        "anthropic" => Ok(LlmEngineKind::Anthropic),
         other => Err(AppError::invalid_input(format!(
             "Unknown llm_engine '{other}'"
         ))),
@@ -354,41 +530,140 @@ pub fn build_llm_from_settings(
     state: &AppStateInner,
     settings: &SettingsSnapshot,
 ) -> Result<Arc<dyn crate::llm::LlmFormatter>> {
-    let kind = llm_engine_kind(&settings.string("llm_engine", "ollama"))?;
-    let (ollama, groq) = llm_configs_from_settings(state, settings);
-    LlmFactory::create(kind, ollama, groq, RuleBasedConfig::default())
+    let kind = llm_engine_kind(&settings.string("llm_engine", "off"))?;
+    if matches!(kind, LlmEngineKind::Off | LlmEngineKind::RuleBased) {
+        return LlmFactory::create(
+            kind,
+            OpenAiCompatLlmConfig::default(),
+            AnthropicLlmConfig::default(),
+            RuleBasedConfig::default(),
+        );
+    }
+    let (openai_compat, anthropic) = llm_configs_from_settings(state, settings)?;
+    LlmFactory::create(kind, openai_compat, anthropic, RuleBasedConfig::default())
 }
 
-const DEFAULT_OLLAMA_MODEL: &str = "qwen2.5:3b";
-const DEFAULT_GROQ_LLM_MODEL: &str = "llama-3.1-8b-instant";
+/// Resolve which encrypted setting key stores the API key for an OpenAI-compatible
+/// LLM provider, honoring `llm_reuse_stt_key` for Groq and OpenAI presets.
+pub(crate) fn resolve_llm_api_key_setting(provider_id: &str, reuse_stt_key: bool) -> &'static str {
+    if reuse_stt_key && provider_id == "groq" {
+        return "groq_api_key";
+    }
+    if reuse_stt_key && provider_id == "openai" {
+        return "openai_api_key";
+    }
+    crate::llm::openai_compat::preset_by_id(provider_id)
+        .and_then(|preset| preset.api_key_setting)
+        .unwrap_or("custom_llm_api_key")
+}
 
-/// Ollama and Groq LLM configs with the user's model and API key.
+/// Resolve and pin the effective `(base_url, is_local)` for an OpenAI-compatible
+/// LLM provider.
+///
+/// Fixed cloud presets always pin `base_url` to their canonical endpoint so
+/// neither a stored value nor a caller-supplied override can redirect a stored
+/// cloud API key to an attacker-controlled host. Local presets reject any
+/// non-loopback URL.
+pub(crate) fn resolve_openai_compat_base_url(
+    provider_id: &str,
+    override_url: Option<&str>,
+    stored_url: &str,
+    use_stored_url: bool,
+) -> Result<(String, bool)> {
+    let preset = crate::llm::openai_compat::preset_by_id(provider_id);
+    if let Some(p) = preset {
+        if !p.is_local && !p.base_url.is_empty() {
+            return Ok((p.base_url.to_string(), false));
+        }
+        if p.is_local {
+            let candidate =
+                pick_custom_url(override_url, stored_url, use_stored_url).unwrap_or(p.base_url);
+            let validated = crate::util::validate_api_base_url(candidate)?;
+            if !crate::util::is_loopback_url(&validated) {
+                return Err(AppError::invalid_input(
+                    "Local LLM presets must use a loopback base URL",
+                ));
+            }
+            return Ok((validated, true));
+        }
+    }
+    let candidate = pick_custom_url(override_url, stored_url, use_stored_url)
+        .unwrap_or("")
+        .to_string();
+    let is_local = crate::util::is_loopback_url(&candidate);
+    Ok((candidate, is_local))
+}
+
+fn pick_custom_url<'a>(
+    override_url: Option<&'a str>,
+    stored_url: &'a str,
+    use_stored_url: bool,
+) -> Option<&'a str> {
+    override_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let trimmed = stored_url.trim();
+            if use_stored_url && !trimmed.is_empty() {
+                Some(trimmed)
+            } else {
+                None
+            }
+        })
+}
+
+/// Build OpenAI-compatible and Anthropic LLM configs from stored settings.
 pub fn llm_configs_from_settings(
     state: &AppStateInner,
     settings: &SettingsSnapshot,
-) -> (OllamaConfig, GroqLlmConfig) {
-    let raw_model = settings.string("llm_model", DEFAULT_OLLAMA_MODEL);
-    let trimmed = raw_model.trim();
-    let ollama_model = if trimmed.is_empty() {
-        DEFAULT_OLLAMA_MODEL.to_string()
+) -> Result<(OpenAiCompatLlmConfig, AnthropicLlmConfig)> {
+    let configured_engine = settings.string("llm_engine", "off");
+    let raw_provider = settings.string("llm_provider", "groq");
+    let is_anthropic_active = configured_engine == "anthropic" || raw_provider == "anthropic";
+
+    // When global settings point at Anthropic (or an unknown provider), isolate
+    // OpenAI-compatible config to the Groq preset so cross-engine File
+    // Transcription overrides resolve a valid base URL, key, and model.
+    let compat_provider = if crate::llm::openai_compat::preset_by_id(&raw_provider).is_some() {
+        raw_provider.clone()
     } else {
-        trimmed.to_string()
+        "groq".to_string()
     };
-    let groq_model = if trimmed.is_empty() || trimmed == DEFAULT_OLLAMA_MODEL {
-        DEFAULT_GROQ_LLM_MODEL.to_string()
+    let preset = crate::llm::openai_compat::preset_by_id(&compat_provider);
+    let raw_base = settings.string("llm_base_url", "");
+    let use_stored_url = raw_provider == compat_provider;
+    let (base_url, is_local) =
+        resolve_openai_compat_base_url(&compat_provider, None, &raw_base, use_stored_url)?;
+    let raw_model = settings.string("llm_model", "");
+    let trimmed_model = raw_model.trim();
+    let openai_model = if trimmed_model.is_empty() || is_anthropic_active || !use_stored_url {
+        preset.map(|p| p.default_model).unwrap_or("").to_string()
     } else {
-        trimmed.to_string()
+        trimmed_model.to_string()
     };
-    let ollama = OllamaConfig {
-        model: ollama_model,
+    let reuse_stt_key = settings.bool("llm_reuse_stt_key", true);
+    let openai_key_setting = resolve_llm_api_key_setting(&compat_provider, reuse_stt_key);
+    let openai_api_key = decrypted_secret_from_settings(state, settings, openai_key_setting)?;
+    let openai = OpenAiCompatLlmConfig {
+        provider_id: compat_provider,
+        base_url,
+        api_key: openai_api_key,
+        model: openai_model,
+        is_local,
         ..Default::default()
     };
-    let groq = GroqLlmConfig {
-        api_key: decrypted_api_key_from_settings(state, settings).unwrap_or_default(),
-        model: groq_model,
+
+    let anthropic_model = if trimmed_model.is_empty() || !is_anthropic_active {
+        AnthropicLlmConfig::default().model
+    } else {
+        trimmed_model.to_string()
+    };
+    let anthropic = AnthropicLlmConfig {
+        api_key: decrypted_secret_from_settings(state, settings, "anthropic_api_key")?,
+        model: anthropic_model,
         ..Default::default()
     };
-    (ollama, groq)
+    Ok((openai, anthropic))
 }
 
 /// Maximum number of hotwords included in Whisper initial prompt.
@@ -414,23 +689,28 @@ pub fn build_stt_config(db: &Database) -> SttConfig {
 }
 
 pub fn build_stt_config_from_settings(db: &Database, settings: &SettingsSnapshot) -> SttConfig {
-    build_stt_config_for_language(db, settings.string("stt_language", "auto"))
+    let language = settings.string("stt_language", "auto");
+    let hotwords_on_auto_all = settings.bool("hotwords_on_auto_all", false);
+    build_stt_config_for_language_with_auto_all(db, language, hotwords_on_auto_all)
 }
 
 pub fn build_stt_config_for_language(db: &Database, language: String) -> SttConfig {
-    // When auto-detecting, skip hotwords to avoid biasing the STT model
-    // toward a specific language.
-    let hotwords = if language == "auto" {
-        Vec::new()
-    } else {
-        DictionaryRepository::new(db)
-            .get_hotwords_by_language(&language)
-            .unwrap_or_default()
-    };
+    build_stt_config_for_language_with_auto_all(db, language, false)
+}
+
+pub fn build_stt_config_for_language_with_auto_all(
+    db: &Database,
+    language: String,
+    hotwords_on_auto_all: bool,
+) -> SttConfig {
+    let hotwords = DictionaryRepository::new(db)
+        .get_hotwords_for_stt(&language, hotwords_on_auto_all)
+        .unwrap_or_default();
     let initial_prompt = build_initial_prompt(&hotwords);
     SttConfig {
         language,
         initial_prompt,
+        hotwords,
         temperature: 0.0,
     }
 }
@@ -527,9 +807,10 @@ pub(crate) fn build_dictation_history_entry(
 
 pub fn engine_kind(name: &str) -> crate::storage::EngineKind {
     match name {
-        "groq_whisper" | "groq_llm" => crate::storage::EngineKind::Cloud,
-        "ollama" => crate::storage::EngineKind::Local,
-        _ => crate::storage::EngineKind::Local,
+        "whisper_cpp" | "openai_compat_local" | "rule_based" | "off" | "" => {
+            crate::storage::EngineKind::Local
+        }
+        _ => crate::storage::EngineKind::Cloud,
     }
 }
 
@@ -1032,9 +1313,9 @@ mod tests {
     #[test]
     fn stt_cache_key_hashes_api_key_and_is_stable() {
         let whisper = WhisperCppConfig::default();
-        let key_a = stt_cache_key(SttEngineKind::Groq, "secret-a", "model", &whisper);
-        let key_a_again = stt_cache_key(SttEngineKind::Groq, "secret-a", "model", &whisper);
-        let key_b = stt_cache_key(SttEngineKind::Groq, "secret-b", "model", &whisper);
+        let key_a = stt_cache_key(SttEngineKind::Groq, "secret-a", "model", "", &whisper);
+        let key_a_again = stt_cache_key(SttEngineKind::Groq, "secret-a", "model", "", &whisper);
+        let key_b = stt_cache_key(SttEngineKind::Groq, "secret-b", "model", "", &whisper);
 
         // Same key -> stable; different key -> different cache key.
         assert_eq!(key_a, key_a_again);
@@ -1048,6 +1329,19 @@ mod tests {
     fn stt_engine_kind_maps_known_and_rejects_unknown() {
         assert_eq!(stt_engine_kind("groq").unwrap(), SttEngineKind::Groq);
         assert_eq!(
+            stt_engine_kind("elevenlabs").unwrap(),
+            SttEngineKind::ElevenLabs
+        );
+        assert_eq!(
+            stt_engine_kind("deepgram").unwrap(),
+            SttEngineKind::Deepgram
+        );
+        assert_eq!(stt_engine_kind("openai").unwrap(), SttEngineKind::OpenAi);
+        assert_eq!(
+            stt_engine_kind("custom_openai").unwrap(),
+            SttEngineKind::CustomOpenAi
+        );
+        assert_eq!(
             stt_engine_kind("whisper_cpp").unwrap(),
             SttEngineKind::WhisperCpp
         );
@@ -1058,14 +1352,22 @@ mod tests {
     #[test]
     fn llm_engine_kind_maps_known_and_rejects_unknown() {
         assert_eq!(llm_engine_kind("off").unwrap(), LlmEngineKind::Off);
-        assert_eq!(llm_engine_kind("ollama").unwrap(), LlmEngineKind::Ollama);
-        assert_eq!(llm_engine_kind("groq").unwrap(), LlmEngineKind::Groq);
         assert_eq!(
             llm_engine_kind("rule_based").unwrap(),
             LlmEngineKind::RuleBased
         );
-        let err = llm_engine_kind("gpt").unwrap_err();
-        assert_eq!(err.code, crate::error::ErrorCode::InvalidInput);
+        assert_eq!(
+            llm_engine_kind("openai_compatible").unwrap(),
+            LlmEngineKind::OpenAiCompatible
+        );
+        assert_eq!(
+            llm_engine_kind("anthropic").unwrap(),
+            LlmEngineKind::Anthropic
+        );
+        for removed in ["ollama", "groq", "gpt"] {
+            let err = llm_engine_kind(removed).unwrap_err();
+            assert_eq!(err.code, crate::error::ErrorCode::InvalidInput);
+        }
     }
 
     #[test]
@@ -1504,7 +1806,8 @@ mod tests {
         mgr.set("whisper_cpp_threads", &6u32).unwrap();
         mgr.set("stt_language", &"en").unwrap();
         mgr.set("command_mode", &true).unwrap();
-        mgr.set("llm_engine", &"groq").unwrap();
+        mgr.set("llm_engine", &"openai_compatible").unwrap();
+        mgr.set("llm_provider", &"groq").unwrap();
         mgr.set("llm_model", &"llama-3.1-8b-instant").unwrap();
         mgr.set("per_app_mode", &true).unwrap();
         mgr.set("active_mode", &"email").unwrap();
@@ -1607,11 +1910,8 @@ mod tests {
         assert_eq!(snapshot.u32("whisper_cpp_threads", 4), 6);
         assert_eq!(snapshot.string("stt_language", "auto"), "en");
         assert_eq!(snapshot.bool("command_mode", false), true);
-        assert_eq!(snapshot.string("llm_engine", "ollama"), "groq");
-        assert_eq!(
-            snapshot.string("llm_model", "qwen2.5:3b"),
-            "llama-3.1-8b-instant"
-        );
+        assert_eq!(snapshot.string("llm_engine", "off"), "openai_compatible");
+        assert_eq!(snapshot.string("llm_model", ""), "llama-3.1-8b-instant");
         assert_eq!(snapshot.bool("per_app_mode", false), true);
         assert_eq!(snapshot.string("active_mode", "dictation"), "email");
         assert_eq!(snapshot.bool("translation_enabled", false), true);

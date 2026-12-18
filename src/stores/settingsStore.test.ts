@@ -158,4 +158,28 @@ describe("settingsStore", () => {
     expect(state.settings.groq_api_key_set).toBe(false);
     expect(tauri.updateSetting).toHaveBeenCalledWith("groq_api_key", "");
   });
+
+  it("masks and rolls back any encrypted provider key without touching sibling keys", async () => {
+    useSettingsStore.setState({
+      settings: {
+        groq_api_key: "",
+        groq_api_key_set: true,
+        anthropic_api_key: "",
+        anthropic_api_key_set: false,
+      },
+      loaded: true,
+      error: null,
+    });
+    vi.mocked(tauri.updateSetting).mockRejectedValueOnce(new Error("write failed"));
+    vi.mocked(tauri.getSettings).mockRejectedValueOnce(new Error("reload failed"));
+
+    await expect(
+      useSettingsStore.getState().update("anthropic_api_key", "sk-ant-123"),
+    ).rejects.toThrow("write failed");
+
+    const state = useSettingsStore.getState();
+    expect(state.settings.anthropic_api_key).toBe("");
+    expect(state.settings.anthropic_api_key_set).toBe(false);
+    expect(state.settings.groq_api_key_set).toBe(true);
+  });
 });

@@ -7,11 +7,12 @@
 mod dictionary;
 mod file_transcription;
 mod history;
-mod misc;
+pub(crate) mod misc;
 mod per_app;
+mod providers;
 mod recording;
 pub mod runtime;
-mod settings;
+pub(crate) mod settings;
 mod snippets;
 mod stats;
 
@@ -20,6 +21,7 @@ pub use file_transcription::*;
 pub use history::*;
 pub use misc::*;
 pub use per_app::*;
+pub use providers::*;
 pub use recording::*;
 pub use settings::*;
 pub use snippets::*;

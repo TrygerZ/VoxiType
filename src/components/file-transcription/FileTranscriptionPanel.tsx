@@ -4,9 +4,21 @@ import { Upload } from "lucide-react";
 
 import { invokeAction } from "../../lib/invokeAction";
 import { type Translate, useT } from "../../lib/i18n";
+import {
+  type ApiBaseUrlValidation,
+  type EncryptedApiKeyKey,
+  getLlmPreset,
+  getSttProvider,
+  STT_PROVIDERS,
+  validateApiBaseUrl,
+} from "../../lib/providers";
 import { getStringSetting } from "../../lib/settingsGuards";
 import {
   type FileItem,
+  type FileLlmEngineId,
+  normalizeFileLanguage,
+  normalizeSttEngine,
+  resolveEnabledLlmEngine,
   useFileTranscriptionStore,
 } from "../../stores/fileTranscriptionStore";
 import { useSettingsStore } from "../../stores/settingsStore";
@@ -14,10 +26,10 @@ import type {
   LlmEngineId,
   Settings,
   SttEngineId,
-  SttLanguageId,
   TranscriptExportFormat,
 } from "../../types/app";
 import { Button } from "../ui/Button";
+import { LanguageSelect } from "../ui/LanguageSelect";
 import { Select } from "../ui/Select";
 import { StatusBadge } from "../ui/StatusBadge";
 import { Switch } from "../ui/Switch";
@@ -26,16 +38,12 @@ import { FileQueueItem, IssueNote } from "./FileQueueItem";
 
 const MAX_BATCH_FILES = 20;
 
-const STT_OPTIONS: { value: SttEngineId; label: string }[] = [
-  { value: "groq", label: "Groq Whisper" },
-  { value: "whisper_cpp", label: "Offline whisper.cpp" },
-];
-
-const LLM_OPTIONS: { value: LlmEngineId; label: string }[] = [
-  { value: "ollama", label: "Ollama (Local)" },
-  { value: "groq", label: "Groq Llama 3.1 (Cloud)" },
-  { value: "rule_based", label: "Rule-based (No LLM)" },
-];
+const STT_OPTIONS: { value: SttEngineId; label: string }[] = STT_PROVIDERS.map(
+  (provider) => ({
+    value: provider.id,
+    label: provider.name,
+  }),
+);
 
 const EXPORT_OPTIONS: { value: TranscriptExportFormat; label: string }[] = [
   { value: "txt", label: "TXT" },
@@ -43,7 +51,13 @@ const EXPORT_OPTIONS: { value: TranscriptExportFormat; label: string }[] = [
   { value: "pdf", label: "PDF" },
 ];
 
-const LANGUAGES: SttLanguageId[] = ["auto", "id", "en"];
+const URL_VALIDATION_KEY: Record<Exclude<ApiBaseUrlValidation, "ok">, string> = {
+  empty: "validation.url_empty",
+  invalid_url: "validation.url_invalid",
+  https_required: "validation.url_https_required",
+  loopback_required: "validation.url_loopback_required",
+  forbidden_host: "validation.url_forbidden_host",
+};
 
 const pickOption = <T extends string>(
   allowed: readonly T[],
@@ -51,40 +65,118 @@ const pickOption = <T extends string>(
   fallback: T,
 ): T => allowed.find((v) => v === value) ?? fallback;
 
+function isApiKeySet(settings: Settings, key: EncryptedApiKeyKey): boolean {
+  return settings[`${key}_set`] === true;
+}
+
 function defaultsFrom(settings: Settings) {
   return {
-    stt_engine: pickOption(
-      STT_OPTIONS.map((o) => o.value),
-      getStringSetting(settings.stt_engine, "groq"),
-      "groq",
-    ),
-    language: pickOption(
-      LANGUAGES,
-      getStringSetting(settings.stt_language, "auto"),
-      "auto",
-    ),
+    stt_engine: normalizeSttEngine(settings.stt_engine),
+    language: normalizeFileLanguage(settings.stt_language),
     llm_engine: null,
     apply_dictionary: true,
   };
 }
 
+function missingSttSetupReason(
+  t: Translate,
+  settings: Settings,
+  stt: SttEngineId,
+): string | null {
+  if (stt === "whisper_cpp") {
+    const binary = getStringSetting(settings.whisper_cpp_binary_path, "").trim();
+    const model = getStringSetting(settings.whisper_cpp_model_path, "").trim();
+    return !binary || !model ? t("file.needs_whisper") : null;
+  }
+
+  if (stt === "custom_openai") {
+    const baseUrl = getStringSetting(settings.custom_stt_base_url, "");
+    if (validateApiBaseUrl(baseUrl) !== "ok") {
+      return t("file.needs_custom_url");
+    }
+    return null;
+  }
+
+  if (stt === "groq") {
+    return isApiKeySet(settings, "groq_api_key") ? null : t("file.needs_groq_key");
+  }
+
+  const provider = getSttProvider(stt);
+  if (provider?.apiKeySetting && !isApiKeySet(settings, provider.apiKeySetting)) {
+    return t("file.needs_provider_key", { provider: provider.name });
+  }
+  return null;
+}
+
+function hasOpenAiCompatibleKey(
+  settings: Settings,
+  apiKeySetting: EncryptedApiKeyKey,
+  canReuseSttKey?: "groq" | "openai",
+): boolean {
+  if (!canReuseSttKey) {
+    return isApiKeySet(settings, apiKeySetting);
+  }
+  const sttKeySetting: EncryptedApiKeyKey =
+    canReuseSttKey === "groq" ? "groq_api_key" : "openai_api_key";
+  if (settings.llm_reuse_stt_key === true) {
+    return isApiKeySet(settings, sttKeySetting);
+  }
+  if (settings.llm_reuse_stt_key === false) {
+    return isApiKeySet(settings, apiKeySetting);
+  }
+  return isApiKeySet(settings, sttKeySetting) || isApiKeySet(settings, apiKeySetting);
+}
+
+function missingLlmSetupReason(
+  t: Translate,
+  settings: Settings,
+  llm: LlmEngineId | null,
+): string | null {
+  if (!llm || llm === "off" || llm === "rule_based") return null;
+
+  if (llm === "anthropic") {
+    return isApiKeySet(settings, "anthropic_api_key")
+      ? null
+      : t("file.needs_provider_key", { provider: "Anthropic Claude" });
+  }
+
+  const presetId = getStringSetting(settings.llm_provider, "groq");
+  const candidate = getLlmPreset(presetId);
+  const preset =
+    candidate && candidate.engine === "openai_compatible"
+      ? candidate
+      : getLlmPreset("groq");
+  if (!preset) return null;
+
+  const isStoredSamePreset = candidate?.id === preset.id;
+  const rawBaseUrl = isStoredSamePreset
+    ? getStringSetting(settings.llm_base_url, preset.baseUrl)
+    : preset.baseUrl;
+  const effectiveBaseUrl = rawBaseUrl.trim() || preset.baseUrl;
+  const urlStatus = validateApiBaseUrl(effectiveBaseUrl, preset.isLocal);
+  if (urlStatus !== "ok") {
+    return t(URL_VALIDATION_KEY[urlStatus]);
+  }
+
+  if (preset.isLocal) return null;
+
+  if (!hasOpenAiCompatibleKey(settings, preset.apiKeySetting, preset.canReuseSttKey)) {
+    return t("file.needs_provider_key", { provider: preset.name });
+  }
+  return null;
+}
+
 /** Setup the chosen engines still need; checked before starting a long job. */
-function missingSetupKey(
+function missingSetupReason(
+  t: Translate,
   settings: Settings,
   stt: SttEngineId,
   llm: LlmEngineId | null,
 ): string | null {
-  const groqKeySet = settings.groq_api_key_set === true;
-  if ((stt === "groq" || llm === "groq") && !groqKeySet) {
-    return "file.needs_groq_key";
-  }
-  if (
-    stt === "whisper_cpp" &&
-    !getStringSetting(settings.whisper_cpp_model_path, "")
-  ) {
-    return "file.needs_whisper";
-  }
-  return null;
+  return (
+    missingSttSetupReason(t, settings, stt) ??
+    missingLlmSetupReason(t, settings, llm)
+  );
 }
 
 function hasPartialIssue(item: FileItem): boolean {
@@ -205,7 +297,8 @@ export function FileTranscriptionPanel() {
 
   const busy = status !== "idle";
   const llmEnabled = options.llm_engine !== null;
-  const setupKey = missingSetupKey(
+  const setupReason = missingSetupReason(
+    t,
     settings,
     options.stt_engine,
     options.llm_engine,
@@ -214,15 +307,20 @@ export function FileTranscriptionPanel() {
   const finishedPaths = items
     .filter((item) => item.result)
     .map((item) => item.path);
-  const languageOptions = LANGUAGES.map((value) => ({
-    value,
-    label:
-      value === "auto"
-        ? t("settings.stt.lang_auto")
-        : value === "id"
-          ? "Bahasa Indonesia"
-          : "English",
-  }));
+  const llmOptions: { value: FileLlmEngineId; label: string }[] = [
+    {
+      value: "openai_compatible",
+      label: t("settings.llm.engine_openai_compatible"),
+    },
+    {
+      value: "anthropic",
+      label: t("settings.llm.engine_anthropic"),
+    },
+    {
+      value: "rule_based",
+      label: t("settings.llm.engine_rule_based"),
+    },
+  ];
 
   const handleExport = (paths: string[]) =>
     void invokeAction(async () => {
@@ -281,23 +379,19 @@ export function FileTranscriptionPanel() {
             className="w-auto py-1.5 text-xs"
             onChange={(e) =>
               store.setOptions({
-                stt_engine: pickOption(
-                  STT_OPTIONS.map((o) => o.value),
-                  e.target.value,
-                  "groq",
-                ),
+                stt_engine: normalizeSttEngine(e.target.value),
               })
             }
           />
-          <Select
-            aria-label={t("file.language")}
-            options={languageOptions}
+          <LanguageSelect
+            ariaLabel={t("file.language")}
             value={options.language}
+            includeAuto
             disabled={busy}
-            className="w-auto py-1.5 text-xs"
-            onChange={(e) =>
+            className="w-44 max-w-full"
+            onChange={(language) =>
               store.setOptions({
-                language: pickOption(LANGUAGES, e.target.value, "auto"),
+                language: normalizeFileLanguage(language),
               })
             }
           />
@@ -309,11 +403,7 @@ export function FileTranscriptionPanel() {
             onChange={(on) =>
               store.setOptions({
                 llm_engine: on
-                  ? pickOption(
-                      LLM_OPTIONS.map((o) => o.value),
-                      getStringSetting(settings.llm_engine, "ollama"),
-                      "ollama",
-                    )
+                  ? resolveEnabledLlmEngine(settings.llm_engine)
                   : null,
               })
             }
@@ -321,17 +411,13 @@ export function FileTranscriptionPanel() {
           {llmEnabled && options.llm_engine && (
             <Select
               aria-label={t("file.llm_engine")}
-              options={LLM_OPTIONS}
+              options={llmOptions}
               value={options.llm_engine}
               disabled={busy}
               className="w-auto py-1.5 text-xs"
               onChange={(e) =>
                 store.setOptions({
-                  llm_engine: pickOption(
-                    LLM_OPTIONS.map((o) => o.value),
-                    e.target.value,
-                    "ollama",
-                  ),
+                  llm_engine: resolveEnabledLlmEngine(e.target.value),
                 })
               }
             />
@@ -362,7 +448,7 @@ export function FileTranscriptionPanel() {
               variant={pendingCount > 0 ? "primary" : "secondary"}
               size="sm"
               onClick={() => void store.start()}
-              disabled={pendingCount === 0 || picking || setupKey !== null}
+              disabled={pendingCount === 0 || picking || setupReason !== null}
             >
               {pendingCount > 0
                 ? t("file.start_count", { count: pendingCount })
@@ -372,7 +458,7 @@ export function FileTranscriptionPanel() {
         </div>
       </div>
 
-      {setupKey && <IssueNote text={t(setupKey)} />}
+      {setupReason && <IssueNote text={setupReason} />}
 
       {!busy && cancelled && (
         <p role="status" className="text-xs text-vx-text-secondary">

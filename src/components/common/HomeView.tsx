@@ -21,7 +21,13 @@ import {
 
 import { invokeAction } from "../../lib/invokeAction";
 import { modeLabel, type Translate, useT } from "../../lib/i18n";
+import { getLanguageLabel } from "../../lib/languages";
 import { navigate, openOnboarding } from "../../lib/navigate";
+import {
+  getLlmPreset,
+  getSttProvider,
+  validateApiBaseUrl,
+} from "../../lib/providers";
 import {
   getBooleanSetting,
   getStringSetting,
@@ -36,13 +42,19 @@ import { useHistoryStore } from "../../stores/historyStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useSnippetStore } from "../../stores/snippetStore";
 import { useStatsStore } from "../../stores/statsStore";
-import type { AppStateEnum, TranscriptionEntry, UsageStats } from "../../types/app";
+import type {
+  AppStateEnum,
+  Settings,
+  TranscriptionEntry,
+  UsageStats,
+} from "../../types/app";
 import type { AudioLevelEvent } from "../../types/events";
 import { Waveform } from "../floating-widget/Waveform";
 import { formatAccelerator } from "../settings/HotkeyRecorder";
 import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
 import { Keycap } from "../ui/Keycap";
+import { LanguageSelect } from "../ui/LanguageSelect";
 import { StatusBadge } from "../ui/StatusBadge";
 import { Switch } from "../ui/Switch";
 import { toast } from "../ui/Toast";
@@ -272,23 +284,73 @@ function SetupMissingBanner({ t }: { t: Translate }) {
   );
 }
 
+function formatSttShort(t: Translate, sttEngine: unknown): string {
+  switch (sttEngine) {
+    case "elevenlabs":
+      return t("home.stt_elevenlabs_short");
+    case "deepgram":
+      return t("home.stt_deepgram_short");
+    case "openai":
+      return t("home.stt_openai_short");
+    case "custom_openai":
+      return t("home.stt_custom_short");
+    case "whisper_cpp":
+      return t("home.stt_local_short");
+    default:
+      return t("home.stt_groq_short");
+  }
+}
+
+function formatLlmShort(
+  t: Translate,
+  llmEngine: string,
+  llmProvider: string,
+): string {
+  switch (llmEngine) {
+    case "off":
+      return t("home.llm_off_short");
+    case "rule_based":
+      return t("home.llm_rules_short");
+    case "anthropic":
+      return t("home.llm_anthropic_short");
+    case "openai_compatible": {
+      const preset = llmProvider ? getLlmPreset(llmProvider) : undefined;
+      return preset ? preset.name : t("home.llm_openai_compat_short");
+    }
+    case "ollama":
+      return t("home.llm_ollama_short");
+    case "groq":
+      return t("home.llm_groq_short");
+    default:
+      return t("home.llm_off_short");
+  }
+}
+
 function formatSpeechLlmSummary(
   t: Translate,
   sttEngine: unknown,
   llmEngine: string,
+  llmProvider: string,
 ): string {
-  const sttShort =
-    sttEngine === "whisper_cpp"
-      ? t("home.stt_local_short")
-      : t("home.stt_groq_short");
-  const llmShortMap: Record<string, string> = {
-    ollama: t("home.llm_ollama_short"),
-    groq: t("home.llm_groq_short"),
-    rule_based: t("home.llm_rules_short"),
-    off: t("home.llm_off_short"),
-  };
-  const llmShort = llmShortMap[llmEngine] ?? t("home.llm_ollama_short");
-  return `${sttShort} \u00b7 ${llmShort}`;
+  return `${formatSttShort(t, sttEngine)} \u00b7 ${formatLlmShort(t, llmEngine, llmProvider)}`;
+}
+
+function isSttEngineMissing(settings: Settings): boolean {
+  const sttEngine = getStringSetting(settings.stt_engine, "groq");
+  if (sttEngine === "whisper_cpp") {
+    const binary = getStringSetting(settings.whisper_cpp_binary_path, "").trim();
+    const model = getStringSetting(settings.whisper_cpp_model_path, "").trim();
+    return !binary || !model;
+  }
+  if (sttEngine === "custom_openai") {
+    const baseUrl = getStringSetting(settings.custom_stt_base_url, "");
+    return validateApiBaseUrl(baseUrl) !== "ok";
+  }
+  const provider = getSttProvider(sttEngine);
+  if (provider?.apiKeySetting) {
+    return settings[`${provider.apiKeySetting}_set`] !== true;
+  }
+  return settings.groq_api_key_set !== true;
 }
 
 function VoiceConsoleCard({
@@ -492,6 +554,7 @@ function ActiveSetupCard({
   micDevice,
   sttEngine,
   llmEngine,
+  llmProvider,
   sttLanguage,
   activeTermCount,
   activeSnippetCount,
@@ -501,6 +564,7 @@ function ActiveSetupCard({
   micDevice: string;
   sttEngine: unknown;
   llmEngine: string;
+  llmProvider: string;
   sttLanguage: string;
   activeTermCount: number;
   activeSnippetCount: number;
@@ -510,12 +574,12 @@ function ActiveSetupCard({
     micDevice === "default"
       ? t("home.default_mic")
       : micDevice.split("(")[0].trim();
-  const speechLlmSummary = formatSpeechLlmSummary(t, sttEngine, llmEngine);
-  const langOptions = [
-    { value: "auto", label: t("home.lang_auto") },
-    { value: "en", label: "EN" },
-    { value: "id", label: "ID" },
-  ];
+  const speechLlmSummary = formatSpeechLlmSummary(
+    t,
+    sttEngine,
+    llmEngine,
+    llmProvider,
+  );
 
   return (
     <section className="vx-card-rise vx-stagger-1 bg-vx-bg-surface border border-vx-border-subtle rounded-[12px] px-4 py-2.5 lg:px-[18px] lg:py-3.5 flex flex-col gap-0.5 lg:gap-1">
@@ -575,34 +639,15 @@ function ActiveSetupCard({
           <span className="text-xs text-vx-text-secondary">
             {t("home.setup_language")}
           </span>
-          <div
-            role="group"
-            aria-label={t("home.setup_language")}
-            className="inline-flex items-center gap-0.5 rounded-[7px] border border-vx-border-subtle bg-vx-bg-subtle p-[2px]"
-          >
-            {langOptions.map((opt) => {
-              const active = sttLanguage === opt.value;
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() =>
-                    void invokeAction(() =>
-                      onUpdateSetting("stt_language", opt.value),
-                    )
-                  }
-                  className={`rounded-[5px] border px-2 py-0.5 font-mono text-[11px] leading-4 transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-vx-accent-ember ${
-                    active
-                      ? "border-vx-border-default bg-vx-bg-elevated font-medium text-vx-text-primary shadow-vx-subtle"
-                      : "border-transparent bg-transparent text-vx-text-muted hover:text-vx-text-primary"
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
+          <LanguageSelect
+            value={sttLanguage}
+            includeAuto
+            ariaLabel={t("home.setup_language")}
+            className="w-[172px] max-w-full"
+            onChange={(next) =>
+              void invokeAction(() => onUpdateSetting("stt_language", next))
+            }
+          />
         </div>
       </div>
     </section>
@@ -749,7 +794,7 @@ function ModeTranslateCard({
   const btnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const indicator = useSlidingHorizontalIndicator(activeMode, railRef, btnRefs);
 
-  const targetName = translationTarget === "en" ? "English" : "Bahasa Indonesia";
+  const targetName = getLanguageLabel(translationTarget);
 
   return (
     <section className="vx-card-rise vx-stagger-2 bg-vx-bg-surface border border-vx-border-subtle rounded-[12px] px-3.5 py-2.5 lg:px-4 lg:py-3 flex flex-col gap-2 lg:gap-2.5">
@@ -812,29 +857,17 @@ function ModeTranslateCard({
 
         <div className="flex shrink-0 items-center gap-2">
           {translationEnabled && (
-            <select
+            <LanguageSelect
               value={translationTarget}
-              onChange={(e) =>
+              includeAuto={false}
+              ariaLabel={t("settings.modes.target")}
+              className="w-40 sm:w-44 max-w-full"
+              onChange={(next) =>
                 void invokeAction(() =>
-                  onUpdateSetting("translation_target", e.target.value),
+                  onUpdateSetting("translation_target", next),
                 )
               }
-              aria-label={t("settings.general.lang")}
-              className="rounded-[6px] border border-vx-border-default bg-vx-bg-surface px-2 py-1 text-xs text-vx-text-primary focus:border-vx-accent-ember focus:outline-none focus-visible:ring-2 focus-visible:ring-vx-accent-ember"
-            >
-              <option
-                value="en"
-                className="bg-vx-bg-surface text-vx-text-primary"
-              >
-                English
-              </option>
-              <option
-                value="id"
-                className="bg-vx-bg-surface text-vx-text-primary"
-              >
-                Bahasa Indonesia
-              </option>
-            </select>
+            />
           )}
           <Switch
             checked={translationEnabled}
@@ -1072,7 +1105,8 @@ export function HomeView() {
   const translationTarget = getStringSetting(settings.translation_target, "en");
   const micDevice = getStringSetting(settings.mic_device, "default");
   const sttLanguage = getStringSetting(settings.stt_language, "auto");
-  const llmEngine = getStringSetting(settings.llm_engine, "ollama");
+  const llmEngine = getStringSetting(settings.llm_engine, "off");
+  const llmProvider = getStringSetting(settings.llm_provider, "groq");
   const hotkey = isHotkeyConfig(settings.hotkey) ? settings.hotkey : undefined;
   const shortcutDisplay = formatAccelerator(hotkey?.key ?? "Ctrl+Space", platform);
 
@@ -1087,10 +1121,7 @@ export function HomeView() {
     [snippets],
   );
 
-  const engineMissing =
-    settings.stt_engine === "whisper_cpp"
-      ? !getStringSetting(settings.whisper_cpp_model_path, "")
-      : settings.groq_api_key_set !== true;
+  const engineMissing = isSttEngineMissing(settings);
 
   return (
     <div className="mx-auto w-full max-w-5xl px-4 sm:px-6 lg:px-8 pt-3 sm:pt-3.5 lg:pt-6 pb-20 lg:pb-24 flex flex-col gap-2.5 lg:gap-4">
@@ -1121,6 +1152,7 @@ export function HomeView() {
             micDevice={micDevice}
             sttEngine={settings.stt_engine}
             llmEngine={llmEngine}
+            llmProvider={llmProvider}
             sttLanguage={sttLanguage}
             activeTermCount={activeTermCount}
             activeSnippetCount={activeSnippetCount}

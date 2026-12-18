@@ -206,7 +206,7 @@ pub fn open_url(url: String) -> std::result::Result<(), AppError> {
 /// `@` inside a fragment or query (`https://evil.com#@github.com`) would be
 /// misread as userinfo and let an attacker-supplied host pass the allowlist.
 /// The canonicalized `Url` is returned so exactly what was validated is opened.
-fn validate_open_url(url: &str) -> std::result::Result<String, AppError> {
+pub(crate) fn validate_open_url(url: &str) -> std::result::Result<String, AppError> {
     // Reject raw backslashes before parsing: the `url` crate normalizes `\` to
     // `/` for special schemes, so `https://evil.com\@github.com` would parse as
     // host `github.com` after normalization.
@@ -228,7 +228,20 @@ fn validate_open_url(url: &str) -> std::result::Result<String, AppError> {
     let host = parsed
         .host_str()
         .ok_or_else(|| AppError::internal("Invalid URL: missing host"))?;
-    const ALLOWED: &[&str] = &["console.groq.com", "github.com", "huggingface.co"];
+    const ALLOWED: &[&str] = &[
+        "console.groq.com",
+        "elevenlabs.io",
+        "console.deepgram.com",
+        "platform.openai.com",
+        "console.anthropic.com",
+        "aistudio.google.com",
+        "openrouter.ai",
+        "platform.deepseek.com",
+        "console.mistral.ai",
+        "cloud.cerebras.ai",
+        "github.com",
+        "huggingface.co",
+    ];
     // The url crate lowercases the host for special (http/https) schemes, so a
     // direct compare against the lowercase allowlist is sufficient.
     if !ALLOWED.contains(&host) {
@@ -844,29 +857,36 @@ pub(crate) fn resolve_test_api_key(
     }
 }
 
-#[tauri::command]
-pub async fn test_groq_api(
-    state: State<'_, AppStateInner>,
-    api_key: Option<String>,
-) -> std::result::Result<(), AppError> {
-    let api_key = resolve_test_api_key(&state, api_key)?;
-
-    let client = crate::util::http_client()?;
+pub(crate) async fn check_groq_api_key(api_key: &str) -> std::result::Result<(), AppError> {
+    let key = api_key.trim();
+    if key.is_empty() {
+        return Err(AppError::api_key_missing("Groq API key is not set"));
+    }
+    let client = crate::util::api_http_client()?;
     let resp = client
         .get("https://api.groq.com/openai/v1/models")
-        .bearer_auth(api_key.trim())
+        .bearer_auth(key)
         .send()
         .await
         .map_err(|e| AppError::stt(format!("Network error: {e}")))?;
 
     match resp.status() {
         reqwest::StatusCode::OK => Ok(()),
-        reqwest::StatusCode::UNAUTHORIZED => Err(AppError::new(
+        reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN => Err(AppError::new(
             crate::error::ErrorCode::SttApiKeyInvalid,
             "Invalid Groq API key",
         )),
         status => Err(AppError::stt(format!("Groq API returned {status}"))),
     }
+}
+
+#[tauri::command]
+pub async fn test_groq_api(
+    state: State<'_, AppStateInner>,
+    api_key: Option<String>,
+) -> std::result::Result<(), AppError> {
+    let api_key = resolve_test_api_key(&state, api_key)?;
+    check_groq_api_key(&api_key).await
 }
 
 #[tauri::command]
@@ -900,29 +920,16 @@ pub async fn test_whisper_cpp(
     let config = SttConfig {
         language,
         initial_prompt: None,
+        hotwords: Vec::new(),
         temperature: 0.0,
     };
     let silence = vec![0.0; 16_000];
     engine.transcribe(&silence, &config).await.map(|_| ())
 }
 
-#[tauri::command]
-pub async fn test_ollama(model: String) -> std::result::Result<(), AppError> {
-    super::check_non_empty("Ollama model", &model)?;
-    super::check_len("Ollama model", &model, super::MAX_IDENTIFIER_LEN)?;
-    let endpoint = crate::llm::OllamaConfig::default().endpoint;
-    crate::llm::ollama::check_model_ready(&endpoint, model.trim()).await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn test_ollama_rejects_blank_model_name() {
-        let err = test_ollama("   ".to_string()).await.unwrap_err();
-        assert_eq!(err.code, crate::error::ErrorCode::InvalidInput);
-    }
 
     #[test]
     fn parse_hotkey_mode_accepts_known_and_rejects_unknown() {

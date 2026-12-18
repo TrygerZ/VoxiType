@@ -2,22 +2,22 @@ import { useState } from "react";
 
 import { useT } from "../../lib/i18n";
 import { invokeAction } from "../../lib/invokeAction";
+import { getLlmPreset, getSttProvider } from "../../lib/providers";
 import { getHotkeySetting } from "../../lib/settingsGuards";
 import { formatTauriError, setHotkey } from "../../lib/tauri";
 import { normalizeThemePreference } from "../../lib/theme";
 import { usePlatform } from "../../lib/usePlatform";
 import { useSettingsStore } from "../../stores/settingsStore";
-import type { ThemePreference } from "../../types/app";
+import type { Settings, SttEngineId, ThemePreference } from "../../types/app";
 import { formatAccelerator } from "../settings/HotkeyRecorder";
 import { CompleteStep } from "./steps/CompleteStep";
 import { DataDirectoryStep } from "./steps/DataDirectoryStep";
 import { HotkeyStep } from "./steps/HotkeyStep";
 import { MicrophoneStep } from "./steps/MicrophoneStep";
-import { QuickSettingsStep } from "./steps/QuickSettingsStep";
 import { SmokeTestStep } from "./steps/SmokeTestStep";
 import { SttSetupStep } from "./steps/SttSetupStep";
 import { WelcomeStep } from "./steps/WelcomeStep";
-import type { Step, SttEngine } from "./types";
+import type { AiFormatChoice, Step, SttEngine } from "./types";
 import { STEPS } from "./types";
 
 interface OnboardingFlowProps {
@@ -48,13 +48,26 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
   const [micDevice, setMicDevice] = useState(
     setting(settings.mic_device, ""),
   );
-  const [sttEngine, setSttEngine] = useState<SttEngine>(
-    settings.stt_engine === "whisper_cpp" ? "whisper_cpp" : "groq",
+  const [sttEngine, setSttEngine] = useState<SttEngine>(() =>
+    initialSttEngine(settings.stt_engine),
   );
   const [sttLanguage, setSttLanguage] = useState(
     setting(settings.stt_language, "auto"),
   );
-  const [apiKey, setApiKey] = useState("");
+  const [sttModel, setSttModel] = useState(() => {
+    const initial = initialSttEngine(settings.stt_engine);
+    const providerDefault = getSttProvider(initial)?.defaultModel ?? "";
+    return setting(settings.stt_model, "") || providerDefault;
+  });
+  const [customBaseUrl, setCustomBaseUrl] = useState(
+    setting(settings.custom_stt_base_url, ""),
+  );
+  const [apiKeys, setApiKeys] = useState<Partial<Record<SttEngineId, string>>>(
+    {},
+  );
+  const [aiFormat, setAiFormat] = useState<AiFormatChoice>(() =>
+    initialAiFormat(settings, initialSttEngine(settings.stt_engine)),
+  );
   const [binary, setBinary] = useState(
     setting(settings.whisper_cpp_binary_path, ""),
   );
@@ -112,7 +125,7 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
     if (!ok) setter(prev);
   };
 
-  const saveQuickSettings = async () => {
+  const saveWelcomePreferences = async () => {
     if (busy) return;
     setBusy(true);
     try {
@@ -134,11 +147,26 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
     try {
       setError("");
       if (micDevice) await update("mic_device", micDevice);
-      setStep("stt_setup");
+      setStep("data_directory");
     } catch (e: unknown) {
       setError(formatTauriError(e));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleEngineChange = (nextEngine: SttEngine) => {
+    setSttEngine(nextEngine);
+    const provider = getSttProvider(nextEngine);
+    if (provider && !provider.isOffline) {
+      setSttModel(provider.defaultModel);
+    }
+    if (
+      aiFormat === "cloud" &&
+      nextEngine !== "groq" &&
+      nextEngine !== "openai"
+    ) {
+      setAiFormat("off");
     }
   };
 
@@ -149,14 +177,44 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
       setError("");
       await update("stt_engine", sttEngine);
       await update("stt_language", sttLanguage);
-      if (sttEngine === "groq" && apiKey.trim()) {
-        await update("groq_api_key", apiKey.trim());
-      }
+
       if (sttEngine === "whisper_cpp") {
         await updateWhisperPaths(binary.trim(), model.trim());
         await update("whisper_cpp_threads", threads);
+      } else {
+        const provider = getSttProvider(sttEngine);
+        const trimmedKey = (apiKeys[sttEngine] ?? "").trim();
+        if (provider?.apiKeySetting && trimmedKey) {
+          await update(provider.apiKeySetting, trimmedKey);
+        }
+        if (provider?.requiresBaseUrl) {
+          await update("custom_stt_base_url", customBaseUrl.trim());
+        }
+        const effectiveModel = sttModel.trim() || provider?.defaultModel || "";
+        if (effectiveModel) {
+          await update("stt_model", effectiveModel);
+        }
       }
-      setStep("data_directory");
+
+      if (
+        aiFormat === "cloud" &&
+        (sttEngine === "groq" || sttEngine === "openai")
+      ) {
+        const preset = getLlmPreset(sttEngine);
+        if (preset) {
+          await update("llm_engine", "openai_compatible");
+          await update("llm_provider", preset.id);
+          await update("llm_base_url", preset.baseUrl);
+          await update("llm_reuse_stt_key", true);
+          await update("llm_model", preset.defaultModel);
+        }
+      } else if (aiFormat === "rule_based") {
+        await update("llm_engine", "rule_based");
+      } else if (aiFormat === "off") {
+        await update("llm_engine", "off");
+      }
+
+      setStep("hotkey");
     } catch (e: unknown) {
       setError(formatTauriError(e));
     } finally {
@@ -187,19 +245,6 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
         t={t}
         error={error}
         busy={busy}
-        onStart={() => goTo("quick_settings")}
-        onSkip={() => void finish()}
-      />
-    );
-  }
-  if (step === "quick_settings") {
-    return (
-      <QuickSettingsStep
-        step={step}
-        currentStepIdx={currentStepIdx}
-        t={t}
-        error={error}
-        busy={busy}
         lang={language}
         theme={theme}
         soundCues={soundCues}
@@ -212,8 +257,8 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
         onSoundCuesChange={(next) =>
           void persistQuickSetting("sound_cues", next, soundCues, setSoundCues)
         }
-        onBack={() => goTo("welcome")}
-        onContinue={() => void saveQuickSettings()}
+        onStart={() => void saveWelcomePreferences()}
+        onSkip={() => void finish()}
       />
     );
   }
@@ -227,36 +272,8 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
         busy={busy}
         selectedDevice={micDevice}
         onDeviceChange={setMicDevice}
-        onBack={() => goTo("quick_settings")}
+        onBack={() => goTo("welcome")}
         onContinue={() => void saveMicrophone()}
-        onSkip={() => goTo("stt_setup")}
-      />
-    );
-  }
-  if (step === "stt_setup") {
-    return (
-      <SttSetupStep
-        step={step}
-        currentStepIdx={currentStepIdx}
-        t={t}
-        error={error}
-        busy={busy}
-        sttEngine={sttEngine}
-        sttLanguage={sttLanguage}
-        apiKey={apiKey}
-        groqKeySet={Boolean(settings.groq_api_key_set)}
-        whisperBinary={binary}
-        whisperModel={model}
-        whisperThreads={threads}
-        platform={platform}
-        onEngineChange={setSttEngine}
-        onLanguageChange={setSttLanguage}
-        onApiKeyChange={setApiKey}
-        onThreadsChange={setThreads}
-        onBinaryChange={setBinary}
-        onModelChange={setModel}
-        onSave={() => void saveStt()}
-        onBack={() => goTo("microphone")}
         onSkip={() => goTo("data_directory")}
       />
     );
@@ -267,9 +284,49 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
         step={step}
         currentStepIdx={currentStepIdx}
         t={t}
-        onBack={() => goTo("stt_setup")}
+        onBack={() => goTo("microphone")}
+        onSkip={() => goTo("stt_setup")}
+        onContinue={() => goTo("stt_setup")}
+      />
+    );
+  }
+  if (step === "stt_setup") {
+    const activeProvider = getSttProvider(sttEngine);
+    const activeApiKeySet = activeProvider?.apiKeySetting
+      ? settings[`${activeProvider.apiKeySetting}_set`] === true
+      : false;
+    return (
+      <SttSetupStep
+        step={step}
+        currentStepIdx={currentStepIdx}
+        t={t}
+        error={error}
+        busy={busy}
+        sttEngine={sttEngine}
+        sttLanguage={sttLanguage}
+        sttModel={sttModel}
+        customBaseUrl={customBaseUrl}
+        apiKey={apiKeys[sttEngine] ?? ""}
+        apiKeySet={activeApiKeySet}
+        aiFormat={aiFormat}
+        whisperBinary={binary}
+        whisperModel={model}
+        whisperThreads={threads}
+        platform={platform}
+        onEngineChange={handleEngineChange}
+        onLanguageChange={setSttLanguage}
+        onModelIdChange={setSttModel}
+        onCustomBaseUrlChange={setCustomBaseUrl}
+        onApiKeyChange={(value) =>
+          setApiKeys((prev) => ({ ...prev, [sttEngine]: value }))
+        }
+        onAiFormatChange={setAiFormat}
+        onThreadsChange={setThreads}
+        onBinaryChange={setBinary}
+        onModelChange={setModel}
+        onSave={() => void saveStt()}
+        onBack={() => goTo("data_directory")}
         onSkip={() => goTo("hotkey")}
-        onContinue={() => goTo("hotkey")}
       />
     );
   }
@@ -286,7 +343,7 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
         platform={platform}
         onKeyChange={setHotkeyKey}
         onModeChange={setHotkeyMode}
-        onBack={() => goTo("data_directory")}
+        onBack={() => goTo("stt_setup")}
         onContinue={() => void saveHotkey()}
       />
     );
@@ -317,16 +374,46 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
       micDevice={micDevice}
       sttEngine={sttEngine}
       sttLanguage={sttLanguage}
+      llmEngine={setting(settings.llm_engine, "off")}
+      llmProvider={setting(settings.llm_provider, "")}
+      llmModel={setting(settings.llm_model, "")}
       onBack={() => goTo("smoke_test")}
       onFinish={() => void finish()}
     />
   );
 }
 
+function isStep(value: string): value is Step {
+  return STEPS.some((step) => step === value);
+}
+
 function initialStep(value: unknown): Step {
-  return typeof value === "string" && STEPS.includes(value as Step)
-    ? (value as Step)
-    : "welcome";
+  if (value === "quick_settings") return "welcome";
+  return typeof value === "string" && isStep(value) ? value : "welcome";
+}
+
+function initialSttEngine(value: unknown): SttEngine {
+  if (typeof value === "string") {
+    const matched = getSttProvider(value);
+    if (matched) return matched.id;
+  }
+  return "groq";
+}
+
+function initialAiFormat(
+  settings: Settings,
+  sttEngine: SttEngine,
+): AiFormatChoice {
+  if (settings.llm_engine === "rule_based") return "rule_based";
+  if (
+    settings.llm_engine === "openai_compatible" &&
+    settings.llm_reuse_stt_key === true &&
+    (settings.llm_provider === "groq" || settings.llm_provider === "openai") &&
+    settings.llm_provider === sttEngine
+  ) {
+    return "cloud";
+  }
+  return "off";
 }
 
 function setting(value: unknown, fallback: string) {
