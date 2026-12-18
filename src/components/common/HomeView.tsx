@@ -49,7 +49,7 @@ import { toast } from "../ui/Toast";
 import { WpmHalfRing } from "./WpmHalfRing";
 
 const MAX_PLAUSIBLE_WPM = 400;
-const BUILT_IN_CONSOLE_MODES = new Set(["dictation", "message", "email", "file"]);
+const BUILT_IN_CONSOLE_MODES = new Set(["dictation", "message", "email"]);
 const MIC_SUCCESS_FLASH_MS = 450;
 
 function formatDuration(sec: number): string {
@@ -1066,7 +1066,8 @@ export function HomeView() {
     }
   }, []);
 
-  const activeMode = getStringSetting(settings.active_mode, "dictation");
+  const rawActiveMode = getStringSetting(settings.active_mode, "dictation");
+  const activeMode = rawActiveMode === "file" ? "dictation" : rawActiveMode;
   const translationEnabled = getBooleanSetting(settings.translation_enabled, false);
   const translationTarget = getStringSetting(settings.translation_target, "en");
   const micDevice = getStringSetting(settings.mic_device, "default");

@@ -14,6 +14,8 @@ export function ModesTab() {
   const settings = useSettingsStore((s) => s.settings);
   const update = useSettingsStore((s) => s.update);
   const translationOn = getBooleanSetting(settings.translation_enabled, false);
+  const rawMode = getStringSetting(settings.active_mode, "dictation");
+  const activeMode = rawMode === "file" ? "dictation" : rawMode;
 
   return (
     <div>
@@ -33,9 +35,8 @@ export function ModesTab() {
               { value: "dictation", label: t("settings.modes.dictation") },
               { value: "message", label: t("settings.modes.message") },
               { value: "email", label: t("settings.modes.email") },
-              { value: "file", label: t("settings.modes.file") },
             ]}
-            value={getStringSetting(settings.active_mode, "dictation")}
+            value={activeMode}
             onChange={(e) =>
               void invokeAction(() => update("active_mode", e.target.value))
             }

@@ -364,4 +364,22 @@ describe("HomeView v2 redesign & navigation", () => {
 
     expect(screen.getByTestId("mic-success-icon")).toBeInTheDocument();
   });
+
+  it("omits file from mode buttons and coerces legacy file active_mode to dictation", () => {
+    useSettingsStore.setState({
+      settings: {
+        language: "en",
+        active_mode: "file",
+      },
+      loaded: true,
+      error: null,
+    });
+
+    render(<HomeView />);
+
+    const dictationBtn = screen.getByRole("button", { name: /Dictation/i });
+    expect(dictationBtn).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByRole("button", { name: /File Transcription/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^File$/i })).not.toBeInTheDocument();
+  });
 });

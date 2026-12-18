@@ -36,4 +36,22 @@ describe("ModesTab", () => {
     await user.click(translateSwitch);
     expect(tauri.updateSetting).toHaveBeenCalledWith("translation_enabled", true);
   });
+
+  it("omits file from active mode options and coerces legacy file mode to dictation", () => {
+    useSettingsStore.setState({
+      settings: {
+        language: "en",
+        active_mode: "file",
+      },
+      loaded: true,
+      error: null,
+    });
+
+    render(<ModesTab />);
+
+    const modeSelect = screen.getByRole("combobox", { name: "Active mode" });
+    expect(modeSelect).toHaveValue("dictation");
+    expect(screen.queryByRole("option", { name: /File/i })).not.toBeInTheDocument();
+    expect(screen.getAllByRole("option", { name: /Dictation|Message|Email/i })).toHaveLength(3);
+  });
 });
