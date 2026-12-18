@@ -1,30 +1,49 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { OnboardingFlow } from "./OnboardingFlow";
 import * as tauri from "../../lib/tauri";
+import { useAppStore } from "../../stores/appStore";
 import { useSettingsStore } from "../../stores/settingsStore";
+import type {
+  TranscriptionCompleteEvent,
+  TranscriptionErrorEvent,
+} from "../../types/events";
 
 describe("OnboardingFlow", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     useSettingsStore.setState({ settings: {}, loaded: true, error: null });
+    useAppStore.setState({ state: "idle" });
   });
 
-  it("renders the welcome step", () => {
+  it("renders the welcome step with inline quick preferences and 7-step progress", () => {
     render(<OnboardingFlow onComplete={vi.fn()} />);
 
-    expect(screen.getByRole("heading", { name: "Welcome to VoxiType" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Welcome to VoxiType" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Step 1 of 7")).toBeInTheDocument();
+    expect(
+      screen.getByRole("combobox", { name: "Language" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("switch", { name: "Recording sounds" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Light" })).toBeInTheDocument();
   });
 
-  it("opens quick settings from welcome", async () => {
+  it("advances directly from welcome to microphone (no quick_settings step)", async () => {
     const user = userEvent.setup();
     render(<OnboardingFlow onComplete={vi.fn()} />);
 
     await user.click(screen.getByRole("button", { name: "Start Setup" }));
 
-    expect(screen.getByRole("heading", { name: "Quick Settings" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Choose a microphone" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Step 2 of 7")).toBeInTheDocument();
   });
 
   it("calls onComplete when welcome is skipped", async () => {
@@ -37,24 +56,21 @@ describe("OnboardingFlow", () => {
     expect(onComplete).toHaveBeenCalledOnce();
   });
 
-  it("dispatches only one save when the primary button is double-clicked", async () => {
+  it("dispatches only one save when the welcome primary button is double-clicked", async () => {
     const user = userEvent.setup();
-    // Keep the first update pending so the step does not advance and the
-    // button stays mounted between the two clicks.
     vi.mocked(tauri.updateSetting).mockReturnValueOnce(new Promise(() => {}));
 
     render(<OnboardingFlow onComplete={vi.fn()} />);
-    await user.click(screen.getByRole("button", { name: "Start Setup" }));
 
-    const continueButton = screen.getByRole("button", { name: "Continue" });
-    await user.click(continueButton);
-    await user.click(continueButton);
+    const startButton = screen.getByRole("button", { name: "Start Setup" });
+    await user.click(startButton);
+    await user.click(startButton);
 
     expect(tauri.updateSetting).toHaveBeenCalledTimes(1);
     expect(tauri.updateSetting).toHaveBeenCalledWith("language", "en");
   });
 
-  it("navigates back from STT setup to Microphone step and surfaces mic save error", async () => {
+  it("follows 7-step order welcome -> microphone -> data_directory -> stt_setup and surfaces mic save error", async () => {
     const user = userEvent.setup();
     vi.mocked(tauri.getMicrophones).mockResolvedValue([
       { id: "mic-1", name: "Studio Mic", is_default: true },
@@ -68,28 +84,67 @@ describe("OnboardingFlow", () => {
     render(<OnboardingFlow onComplete={vi.fn()} />);
 
     await user.click(screen.getByRole("button", { name: "Start Setup" }));
-    await user.click(screen.getByRole("button", { name: "Continue" }));
-    expect(screen.getByRole("heading", { name: "Choose a microphone" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Choose a microphone" }),
+    ).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Save & continue" }));
-    expect(screen.getByRole("heading", { name: "Choose transcription setup" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Choose data folder" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Step 3 of 7")).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: /Back to Microphone/i }));
-    expect(screen.getByRole("heading", { name: "Choose a microphone" })).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: "Use Default & Skip" }),
+    );
+    expect(
+      screen.getByRole("heading", { name: "Choose transcription setup" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Step 4 of 7")).toBeInTheDocument();
 
-    vi.mocked(tauri.updateSetting).mockRejectedValueOnce(new Error("Mic write failed"));
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    expect(
+      screen.getByRole("heading", { name: "Choose data folder" }),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    expect(
+      screen.getByRole("heading", { name: "Choose a microphone" }),
+    ).toBeInTheDocument();
+
+    vi.mocked(tauri.updateSetting).mockRejectedValueOnce(
+      new Error("Mic write failed"),
+    );
     await user.click(screen.getByRole("button", { name: "Save & continue" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Mic write failed");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Mic write failed",
+    );
   });
 
-  it("resumes from persisted onboarding_resume_step, allows Back on CompleteStep, and clears resume state on finish", async () => {
-    const user = userEvent.setup();
-    const onComplete = vi.fn();
+  it("maps legacy quick_settings resume step safely to welcome", () => {
     useSettingsStore.setState({
       settings: {
         language: "en",
-        onboarding_resume_step: "hotkey",
-        mic_device: "Shure MV7",
+        onboarding_resume_step: "quick_settings",
+      },
+      loaded: true,
+      error: null,
+    });
+
+    render(<OnboardingFlow onComplete={vi.fn()} />);
+
+    expect(
+      screen.getByRole("heading", { name: "Welcome to VoxiType" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Step 1 of 7")).toBeInTheDocument();
+  });
+
+  it("resumes at stt_setup after data directory restart and saves Cloud LLM preset when Follow Cloud Provider is chosen", async () => {
+    const user = userEvent.setup();
+    useSettingsStore.setState({
+      settings: {
+        language: "en",
+        onboarding_resume_step: "stt_setup",
         stt_engine: "groq",
         stt_language: "auto",
       },
@@ -97,57 +152,172 @@ describe("OnboardingFlow", () => {
       error: null,
     });
 
+    render(<OnboardingFlow onComplete={vi.fn()} />);
+
+    expect(
+      screen.getByRole("heading", { name: "Choose transcription setup" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Step 4 of 7")).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText("Groq API Key"), "gsk_test_123");
+    await user.click(
+      screen.getByRole("radio", { name: /Cloud LLM \(Groq\)/i }),
+    );
+    await user.click(screen.getByRole("button", { name: "Save & Continue" }));
+
+    expect(tauri.updateSetting).toHaveBeenCalledWith("stt_engine", "groq");
+    expect(tauri.updateSetting).toHaveBeenCalledWith(
+      "groq_api_key",
+      "gsk_test_123",
+    );
+    expect(tauri.updateSetting).toHaveBeenCalledWith(
+      "stt_model",
+      "whisper-large-v3-turbo",
+    );
+    expect(tauri.updateSetting).toHaveBeenCalledWith(
+      "llm_engine",
+      "openai_compatible",
+    );
+    expect(tauri.updateSetting).toHaveBeenCalledWith("llm_provider", "groq");
+    expect(tauri.updateSetting).toHaveBeenCalledWith(
+      "llm_base_url",
+      "https://api.groq.com/openai/v1",
+    );
+    expect(tauri.updateSetting).toHaveBeenCalledWith("llm_reuse_stt_key", true);
+    expect(tauri.updateSetting).toHaveBeenCalledWith(
+      "llm_model",
+      "llama-3.1-8b-instant",
+    );
+    expect(screen.getByRole("heading", { name: "Hotkey" })).toBeInTheDocument();
+  });
+
+  it("supports Manual Record/Stop, distinct processing spinner, error retry, and Complete summary", async () => {
+    const user = userEvent.setup();
+    const onComplete = vi.fn();
+    let emitComplete: ((event: TranscriptionCompleteEvent) => void) | undefined;
+    let emitError: ((event: TranscriptionErrorEvent) => void) | undefined;
+
+    vi.mocked(tauri.onEvent).mockImplementation(async (eventName, handler) => {
+      if (eventName === "transcription_complete") {
+        emitComplete = handler as (event: TranscriptionCompleteEvent) => void;
+      }
+      if (eventName === "transcription_error") {
+        emitError = handler as (event: TranscriptionErrorEvent) => void;
+      }
+      return () => undefined;
+    });
+
+    useSettingsStore.setState({
+      settings: {
+        language: "en",
+        onboarding_resume_step: "smoke_test",
+        mic_device: "Shure MV7",
+        stt_engine: "openai",
+        stt_language: "en",
+        llm_engine: "openai_compatible",
+        llm_provider: "openai",
+        llm_model: "gpt-4o-mini",
+      },
+      loaded: true,
+      error: null,
+    });
+
     render(<OnboardingFlow onComplete={onComplete} />);
 
-    expect(screen.getByRole("heading", { name: "Hotkey" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Try your dictation" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Step 6 of 7")).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "Continue" }));
-    expect(screen.getByRole("heading", { name: "Try your dictation" })).toBeInTheDocument();
+    // Start manual recording
+    const recordBtn = screen.getByRole("button", { name: "Record Test" });
+    await user.click(recordBtn);
+    expect(tauri.startRecording).toHaveBeenCalledOnce();
 
-    await user.click(screen.getByRole("button", { name: "Skip" }));
-    expect(screen.getByRole("heading", { name: "All set!" })).toBeInTheDocument();
-    expect(screen.getByText(/Active configuration summary/i)).toBeInTheDocument();
+    // Recording state shows Stop Recording button
+    act(() => {
+      useAppStore.setState({ state: "recording" });
+    });
+    const stopBtn = screen.getByRole("button", { name: "Stop Recording" });
+    await user.click(stopBtn);
+    expect(tauri.stopRecording).toHaveBeenCalledOnce();
 
+    // Processing state displays spinner & transcribing copy and disables Continue
+    act(() => {
+      useAppStore.setState({ state: "processing" });
+    });
+    expect(screen.getByText("Transcribing your speech...")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+
+    // Transcription error surfaces actionable alert
+    act(() => {
+      useAppStore.setState({ state: "error" });
+      emitError?.({ message: "Mic disconnected", code: "AudioError" });
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("Mic disconnected");
+
+    // Successful transcription clears error and enables Continue
+    act(() => {
+      useAppStore.setState({ state: "idle" });
+      emitComplete?.({
+        id: "t-1",
+        text: "Testing VoxiType voice dictation.",
+        word_count: 4,
+        duration_ms: 1200,
+        injected: true,
+        app_context: null,
+      });
+    });
+    expect(
+      screen.getByText("Testing VoxiType voice dictation."),
+    ).toBeInTheDocument();
+    const continueBtn = screen.getByRole("button", { name: "Continue" });
+    expect(continueBtn).toBeEnabled();
+    await user.click(continueBtn);
+
+    // Step 7 Complete summary shows Mic, STT Provider + Language, AI Formatting, Hotkey
+    expect(
+      screen.getByRole("heading", { name: "All set!" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Step 7 of 7")).toBeInTheDocument();
+    expect(screen.getByText("Shure MV7")).toBeInTheDocument();
+    expect(screen.getByText("OpenAI (English)")).toBeInTheDocument();
+    expect(screen.getByText("OpenAI (gpt-4o-mini)")).toBeInTheDocument();
+
+    // Back returns to smoke_test, then Skip -> Start using clears resume & completes
     await user.click(screen.getByRole("button", { name: "Back" }));
-    expect(screen.getByRole("heading", { name: "Try your dictation" })).toBeInTheDocument();
-
+    expect(
+      screen.getByRole("heading", { name: "Try your dictation" }),
+    ).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Skip" }));
     await user.click(screen.getByRole("button", { name: "Start using" }));
 
-    expect(tauri.updateSetting).toHaveBeenCalledWith("onboarding_resume_step", "");
-    expect(tauri.updateSetting).toHaveBeenCalledWith("onboarding_completed", true);
+    expect(tauri.updateSetting).toHaveBeenCalledWith(
+      "onboarding_resume_step",
+      "",
+    );
+    expect(tauri.updateSetting).toHaveBeenCalledWith(
+      "onboarding_completed",
+      true,
+    );
     expect(onComplete).toHaveBeenCalledOnce();
   });
 
-  it("switches appearance theme in QuickSettingsStep without duplicating sound cues label", async () => {
+  it("persists theme and sound_cues immediately on WelcomeStep and idempotently on Start Setup", async () => {
     const user = userEvent.setup();
     render(<OnboardingFlow onComplete={vi.fn()} />);
 
-    await user.click(screen.getByRole("button", { name: "Start Setup" }));
-
-    const lightBtn = screen.getByRole("button", { name: "Light" });
-    await user.click(lightBtn);
-    expect(tauri.updateSetting).toHaveBeenCalledWith("theme", "light");
-
-    const switches = screen.getAllByRole("switch", { name: "Recording sounds" });
-    expect(switches).toHaveLength(1);
-    expect(screen.getAllByText("Recording sounds")).toHaveLength(1);
-  });
-
-  it("persists sound_cues immediately on toggle and persists theme on Continue", async () => {
-    const user = userEvent.setup();
-    render(<OnboardingFlow onComplete={vi.fn()} />);
-
-    await user.click(screen.getByRole("button", { name: "Start Setup" }));
-
-    const soundSwitch = screen.getByRole("switch", { name: "Recording sounds" });
+    const soundSwitch = screen.getByRole("switch", {
+      name: "Recording sounds",
+    });
     await user.click(soundSwitch);
     expect(tauri.updateSetting).toHaveBeenCalledWith("sound_cues", true);
 
     await user.click(screen.getByRole("button", { name: "Light" }));
+    expect(tauri.updateSetting).toHaveBeenCalledWith("theme", "light");
     vi.clearAllMocks();
 
-    await user.click(screen.getByRole("button", { name: "Continue" }));
+    await user.click(screen.getByRole("button", { name: "Start Setup" }));
 
     expect(tauri.updateSetting).toHaveBeenCalledWith("language", "en");
     expect(tauri.updateSetting).toHaveBeenCalledWith("theme", "light");
@@ -157,16 +327,16 @@ describe("OnboardingFlow", () => {
     ).toBeInTheDocument();
   });
 
-  it("reverts QuickSettings local state when immediate persistence fails", async () => {
+  it("reverts WelcomeStep inline preferences when immediate persistence fails", async () => {
     const user = userEvent.setup();
     render(<OnboardingFlow onComplete={vi.fn()} />);
-
-    await user.click(screen.getByRole("button", { name: "Start Setup" }));
 
     vi.mocked(tauri.updateSetting).mockRejectedValueOnce(
       new Error("Write failed"),
     );
-    const soundSwitch = screen.getByRole("switch", { name: "Recording sounds" });
+    const soundSwitch = screen.getByRole("switch", {
+      name: "Recording sounds",
+    });
     expect(soundSwitch).toHaveAttribute("aria-checked", "false");
     await user.click(soundSwitch);
 

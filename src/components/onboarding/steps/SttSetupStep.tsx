@@ -2,6 +2,7 @@ import {
   type ButtonHTMLAttributes,
   type ReactNode,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -16,31 +17,69 @@ import {
   FolderOpen,
   HardDrive,
   Loader2,
+  Sparkles,
   Terminal,
   XCircle,
 } from "lucide-react";
 
+import {
+  type ApiBaseUrlValidation,
+  STT_PROVIDERS,
+  type SttProviderInfo,
+  getSttProvider,
+  validateApiBaseUrl,
+} from "../../../lib/providers";
 import { clampWhisperThreads } from "../../../lib/settingsGuards";
 import {
   errorCode,
   formatTauriError,
   openUrl,
   pickSetupFile,
-  testGroqApi,
+  testSttProvider,
   testWhisperCpp,
 } from "../../../lib/tauri";
+import type { SttEngineId } from "../../../types/app";
 import { Button } from "../../ui/Button";
 import { Input } from "../../ui/Input";
+import { LanguageSelect } from "../../ui/LanguageSelect";
 import { Select } from "../../ui/Select";
 import { StatusBadge } from "../../ui/StatusBadge";
 import { StepShell } from "../shared/StepShell";
-import type { Step, SttEngine, TestStatus, TFunc } from "../types";
+import type { AiFormatChoice, Step, SttEngine, TestStatus, TFunc } from "../types";
 
-const GROQ_URL = "https://console.groq.com";
 const WHISPER_RELEASES_URL = "https://github.com/ggml-org/whisper.cpp/releases";
 const WHISPER_SOURCE_URL = "https://github.com/ggml-org/whisper.cpp";
 const WHISPER_MODELS_URL =
   "https://huggingface.co/ggerganov/whisper.cpp/tree/main";
+const CUSTOM_MODEL_OPTION = "__custom__";
+const CLOUD_PROVIDERS = STT_PROVIDERS.filter((provider) => !provider.isOffline);
+const DEFAULT_CLOUD_PROVIDER = CLOUD_PROVIDERS[0];
+
+function resolveActiveCloudProvider(engine: string): SttProviderInfo {
+  const matched = getSttProvider(engine);
+  if (matched && !matched.isOffline) return matched;
+  return DEFAULT_CLOUD_PROVIDER;
+}
+
+function getBaseUrlErrorMessage(
+  t: TFunc,
+  validation: ApiBaseUrlValidation,
+): string | null {
+  switch (validation) {
+    case "ok":
+      return null;
+    case "empty":
+      return t("validation.url_empty");
+    case "invalid_url":
+      return t("validation.url_invalid");
+    case "https_required":
+      return t("validation.url_https_required");
+    case "loopback_required":
+      return t("validation.url_loopback_required");
+    case "forbidden_host":
+      return t("validation.url_forbidden_host");
+  }
+}
 
 interface SttSetupStepProps {
   step: Step;
@@ -50,15 +89,21 @@ interface SttSetupStepProps {
   busy: boolean;
   sttEngine: SttEngine;
   sttLanguage: string;
+  sttModel: string;
+  customBaseUrl: string;
   apiKey: string;
-  groqKeySet?: boolean;
+  apiKeySet?: boolean;
+  aiFormat: AiFormatChoice;
   whisperBinary: string;
   whisperModel: string;
   whisperThreads: number;
   platform?: string;
   onEngineChange: (engine: SttEngine) => void;
   onLanguageChange: (language: string) => void;
+  onModelIdChange: (model: string) => void;
+  onCustomBaseUrlChange: (url: string) => void;
   onApiKeyChange: (value: string) => void;
+  onAiFormatChange: (choice: AiFormatChoice) => void;
   onSave: () => void;
   onThreadsChange: (value: number) => void;
   onBinaryChange: (value: string) => void;
@@ -72,30 +117,120 @@ export function SttSetupStep(props: SttSetupStepProps) {
     t,
     sttEngine,
     sttLanguage,
+    sttModel,
+    customBaseUrl,
     apiKey,
-    groqKeySet = false,
+    apiKeySet = false,
+    aiFormat,
     whisperBinary,
     whisperModel,
     whisperThreads,
   } = props;
-  const [groqStatus, setGroqStatus] = useState<TestStatus>("idle");
+
+  const isOffline = sttEngine === "whisper_cpp";
+  const activeCloudProvider = resolveActiveCloudProvider(sttEngine);
+  const lastCloudProviderRef = useRef<SttEngineId>(activeCloudProvider.id);
+  if (!isOffline) {
+    lastCloudProviderRef.current = activeCloudProvider.id;
+  }
+
+  const [cloudStatus, setCloudStatus] = useState<TestStatus>("idle");
   const [whisperStatus, setWhisperStatus] = useState<TestStatus>("idle");
   const [error, setError] = useState("");
-  const groqTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [baseUrlTouched, setBaseUrlTouched] = useState(false);
+  const cloudTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const whisperTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const presetIds = useMemo(
+    () => new Set(activeCloudProvider.models.map((m) => m.id)),
+    [activeCloudProvider],
+  );
+  const [customModelSelected, setCustomModelSelected] = useState(
+    () =>
+      Boolean(activeCloudProvider.supportsCustomModel) &&
+      activeCloudProvider.models.length > 0 &&
+      Boolean(sttModel) &&
+      !presetIds.has(sttModel),
+  );
+
+  const prevProviderIdRef = useRef(activeCloudProvider.id);
+  useEffect(() => {
+    if (prevProviderIdRef.current !== activeCloudProvider.id) {
+      prevProviderIdRef.current = activeCloudProvider.id;
+      setCustomModelSelected(
+        Boolean(activeCloudProvider.supportsCustomModel) &&
+          activeCloudProvider.models.length > 0 &&
+          Boolean(sttModel) &&
+          !presetIds.has(sttModel),
+      );
+    }
+  }, [activeCloudProvider, presetIds, sttModel]);
 
   useEffect(() => {
     return () => {
-      if (groqTimerRef.current) clearTimeout(groqTimerRef.current);
+      if (cloudTimerRef.current) clearTimeout(cloudTimerRef.current);
       if (whisperTimerRef.current) clearTimeout(whisperTimerRef.current);
     };
   }, []);
 
-  const testApi = async () => {
-    const trimmed = apiKey.trim();
-    if (!trimmed && !groqKeySet) return;
-    await runStatus(setGroqStatus, groqTimerRef, async () =>
-      testGroqApi(trimmed || null),
+  const baseUrlValidation = validateApiBaseUrl(customBaseUrl, false);
+  const showBaseUrlError =
+    !isOffline &&
+    Boolean(activeCloudProvider.requiresBaseUrl) &&
+    (baseUrlTouched || customBaseUrl.trim().length > 0) &&
+    baseUrlValidation !== "ok";
+  const baseUrlError = showBaseUrlError
+    ? getBaseUrlErrorMessage(t, baseUrlValidation)
+    : null;
+
+  const effectiveModel =
+    sttModel.trim() || activeCloudProvider.defaultModel || "";
+
+  const canFollowCloud =
+    !isOffline &&
+    (activeCloudProvider.id === "groq" || activeCloudProvider.id === "openai");
+
+  const handleModeSwitch = (mode: "cloud" | "offline") => {
+    setError("");
+    setBaseUrlTouched(false);
+    if (mode === "offline") {
+      if (!isOffline) props.onEngineChange("whisper_cpp");
+      return;
+    }
+    if (isOffline) {
+      props.onEngineChange(lastCloudProviderRef.current);
+    }
+  };
+
+  const handleSelectCloudProvider = (provider: SttProviderInfo) => {
+    setError("");
+    setCloudStatus("idle");
+    setBaseUrlTouched(false);
+    props.onEngineChange(provider.id);
+  };
+
+  const testCloud = async () => {
+    if (activeCloudProvider.requiresBaseUrl && baseUrlValidation !== "ok") {
+      setBaseUrlTouched(true);
+      return;
+    }
+    const trimmedKey = apiKey.trim();
+    if (
+      activeCloudProvider.id !== "custom_openai" &&
+      !trimmedKey &&
+      !apiKeySet
+    ) {
+      return;
+    }
+    await runStatus(setCloudStatus, cloudTimerRef, async () =>
+      testSttProvider({
+        provider: activeCloudProvider.id,
+        apiKey: trimmedKey || null,
+        baseUrl: activeCloudProvider.requiresBaseUrl
+          ? customBaseUrl.trim() || null
+          : null,
+        model: effectiveModel || null,
+      }),
     );
   };
 
@@ -134,19 +269,65 @@ export function SttSetupStep(props: SttSetupStepProps) {
   };
 
   const save = () => {
-    if (sttEngine === "groq" && !apiKey.trim() && !groqKeySet) {
-      setError(t("onboarding.stt.groq.key_required"));
-      return;
-    }
-    if (sttEngine === "whisper_cpp") {
+    if (isOffline) {
       const missing = validateWhisperSetup(whisperBinary, whisperModel, t);
       if (missing) {
         setError(missing);
         return;
       }
+      props.onSave();
+      return;
     }
+
+    if (activeCloudProvider.requiresBaseUrl && baseUrlValidation !== "ok") {
+      setBaseUrlTouched(true);
+      return;
+    }
+
+    if (activeCloudProvider.id === "groq" && !apiKey.trim() && !apiKeySet) {
+      setError(t("onboarding.stt.groq.key_required"));
+      return;
+    }
+
+    if (
+      activeCloudProvider.id !== "custom_openai" &&
+      !apiKey.trim() &&
+      !apiKeySet
+    ) {
+      setError(
+        t("file.needs_provider_key", { provider: activeCloudProvider.name }),
+      );
+      return;
+    }
+
     props.onSave();
   };
+
+  const modelOptions = useMemo(() => {
+    const list = activeCloudProvider.models.map((m) => ({
+      value: m.id,
+      label: m.label,
+    }));
+    if (activeCloudProvider.supportsCustomModel && list.length > 0) {
+      list.push({
+        value: CUSTOM_MODEL_OPTION,
+        label: t("settings.stt.model_custom_option"),
+      });
+    }
+    return list;
+  }, [activeCloudProvider, t]);
+
+  const selectedModelValue = customModelSelected
+    ? CUSTOM_MODEL_OPTION
+    : presetIds.has(sttModel)
+      ? sttModel
+      : activeCloudProvider.defaultModel;
+
+  const canTestCloud =
+    cloudStatus !== "testing" &&
+    (!activeCloudProvider.requiresBaseUrl || baseUrlValidation === "ok") &&
+    (activeCloudProvider.id === "custom_openai" ||
+      Boolean(apiKey.trim() || apiKeySet));
 
   return (
     <StepShell
@@ -161,7 +342,7 @@ export function SttSetupStep(props: SttSetupStepProps) {
         <>
           <Button variant="ghost" size="lg" onClick={props.onBack}>
             <ArrowLeft className="h-4 w-4" />
-            {t("onboarding.stt.back_to_mic")}
+            {t("onboarding.back")}
           </Button>
           <Button variant="ghost" size="lg" onClick={props.onSkip}>
             {t("onboarding.stt.skip")}
@@ -178,44 +359,78 @@ export function SttSetupStep(props: SttSetupStepProps) {
         </>
       }
     >
-      <div className="grid w-full gap-3 md:grid-cols-2">
-        <SetupChoice
-          active={sttEngine === "groq"}
-          icon={<Cloud className="h-4 w-4" />}
-          title={t("onboarding.stt.groq.choice_title")}
-          body={t("onboarding.stt.groq.choice_body")}
-          recommend={t("onboarding.stt.recommended")}
-          onClick={() => {
-            setError("");
-            props.onEngineChange("groq");
-          }}
-        />
-        <SetupChoice
-          active={sttEngine === "whisper_cpp"}
-          icon={<HardDrive className="h-4 w-4" />}
-          title={t("onboarding.stt.offline.choice_title")}
-          body={t("onboarding.stt.offline.choice_body")}
-          onClick={() => {
-            setError("");
-            props.onEngineChange("whisper_cpp");
-          }}
-        />
+      <div
+        role="tablist"
+        aria-label={t("settings.stt.mode_group")}
+        className="grid w-full grid-cols-2 gap-1 rounded-[10px] border border-vx-border-subtle bg-vx-bg-subtle p-1"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={!isOffline}
+          onClick={() => handleModeSwitch("cloud")}
+          className={`inline-flex min-h-[38px] items-center justify-center gap-2 rounded-[8px] border px-3 py-1.5 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-vx-accent-ember ${
+            !isOffline
+              ? "border-vx-border-default bg-vx-bg-elevated text-vx-text-primary shadow-vx-subtle"
+              : "border-transparent text-vx-text-secondary hover:text-vx-text-primary"
+          }`}
+        >
+          <Cloud className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span className="truncate">{t("onboarding.stt.tab_cloud")}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={isOffline}
+          onClick={() => handleModeSwitch("offline")}
+          className={`inline-flex min-h-[38px] items-center justify-center gap-2 rounded-[8px] border px-3 py-1.5 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-vx-accent-ember ${
+            isOffline
+              ? "border-vx-border-default bg-vx-bg-elevated text-vx-text-primary shadow-vx-subtle"
+              : "border-transparent text-vx-text-secondary hover:text-vx-text-primary"
+          }`}
+        >
+          <HardDrive className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span className="truncate">{t("onboarding.stt.tab_offline")}</span>
+        </button>
       </div>
 
-      <div className="w-full rounded-[12px] border border-vx-border-subtle bg-vx-bg-surface p-5 text-left">
-        {sttEngine === "groq" ? (
-          <GroqSetup
+      <div className="w-full rounded-[12px] border border-vx-border-subtle bg-vx-bg-surface p-4 sm:p-5 text-left">
+        {!isOffline ? (
+          <CloudSetup
+            activeProvider={activeCloudProvider}
             apiKey={apiKey}
-            groqKeySet={groqKeySet}
+            apiKeySet={apiKeySet}
+            customBaseUrl={customBaseUrl}
+            baseUrlError={baseUrlError}
+            sttModel={sttModel}
+            modelOptions={modelOptions}
+            selectedModelValue={selectedModelValue}
+            customModelSelected={customModelSelected}
             sttLanguage={sttLanguage}
-            status={groqStatus}
+            status={cloudStatus}
+            canTest={canTestCloud}
             t={t}
+            onSelectProvider={handleSelectCloudProvider}
             onApiKeyChange={(value) => {
               if (error) setError("");
               props.onApiKeyChange(value);
             }}
+            onCustomBaseUrlChange={(value) => {
+              if (error) setError("");
+              props.onCustomBaseUrlChange(value);
+            }}
+            onCustomBaseUrlBlur={() => setBaseUrlTouched(true)}
+            onModelSelectChange={(value) => {
+              if (value === CUSTOM_MODEL_OPTION) {
+                setCustomModelSelected(true);
+                return;
+              }
+              setCustomModelSelected(false);
+              props.onModelIdChange(value);
+            }}
+            onCustomModelChange={props.onModelIdChange}
             onLanguageChange={props.onLanguageChange}
-            onTest={() => void testApi()}
+            onTest={() => void testCloud()}
           />
         ) : (
           <OfflineSetup
@@ -236,6 +451,14 @@ export function SttSetupStep(props: SttSetupStepProps) {
           />
         )}
       </div>
+
+      <AiFormattingCard
+        choice={aiFormat}
+        canFollowCloud={canFollowCloud}
+        cloudProviderName={activeCloudProvider.name}
+        t={t}
+        onChange={props.onAiFormatChange}
+      />
     </StepShell>
   );
 }
@@ -277,70 +500,190 @@ async function runStatus(
   }
 }
 
-function GroqSetup({
+function CloudSetup({
+  activeProvider,
   apiKey,
-  groqKeySet,
+  apiKeySet,
+  customBaseUrl,
+  baseUrlError,
+  sttModel,
+  modelOptions,
+  selectedModelValue,
+  customModelSelected,
   sttLanguage,
   status,
+  canTest,
   t,
+  onSelectProvider,
   onApiKeyChange,
+  onCustomBaseUrlChange,
+  onCustomBaseUrlBlur,
+  onModelSelectChange,
+  onCustomModelChange,
   onLanguageChange,
   onTest,
 }: {
+  activeProvider: SttProviderInfo;
   apiKey: string;
-  groqKeySet: boolean;
+  apiKeySet: boolean;
+  customBaseUrl: string;
+  baseUrlError: string | null;
+  sttModel: string;
+  modelOptions: Array<{ value: string; label: string }>;
+  selectedModelValue: string;
+  customModelSelected: boolean;
   sttLanguage: string;
   status: TestStatus;
+  canTest: boolean;
   t: TFunc;
+  onSelectProvider: (provider: SttProviderInfo) => void;
   onApiKeyChange: (value: string) => void;
+  onCustomBaseUrlChange: (value: string) => void;
+  onCustomBaseUrlBlur: () => void;
+  onModelSelectChange: (value: string) => void;
+  onCustomModelChange: (value: string) => void;
   onLanguageChange: (language: string) => void;
   onTest: () => void;
 }) {
+  const apiKeyLabel = t("settings.stt.provider_api_key", {
+    provider: activeProvider.name,
+  });
+  const consoleUrl = activeProvider.consoleUrl;
+
   return (
     <div className="flex flex-col gap-3.5">
+      <div className="flex flex-wrap gap-1.5" role="group" aria-label={t("settings.stt.provider_label")}>
+        {CLOUD_PROVIDERS.map((provider) => {
+          const active = provider.id === activeProvider.id;
+          return (
+            <button
+              key={provider.id}
+              type="button"
+              aria-pressed={active}
+              onClick={() => onSelectProvider(provider)}
+              className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-[8px] border px-2.5 py-1.5 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-vx-accent-ember ${
+                active
+                  ? "border-vx-accent-ember bg-vx-accent-ember-soft/60 text-vx-text-primary"
+                  : "border-vx-border-subtle bg-vx-bg-subtle text-vx-text-secondary hover:border-vx-border-default hover:text-vx-text-primary"
+              }`}
+            >
+              <span>{provider.name}</span>
+              {provider.tier === "free_recommended" && (
+                <StatusBadge
+                  tone="ember"
+                  label={t("onboarding.stt.recommended")}
+                />
+              )}
+            </button>
+          );
+        })}
+      </div>
+
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-sm font-medium text-vx-text-primary">
-          {t("onboarding.stt.groq.api_key")}
-        </span>
+        <StatusBadge
+          tone={
+            activeProvider.tier === "free_recommended" ? "ember" : "neutral"
+          }
+          label={t(`settings.stt.tier.${activeProvider.tier}`)}
+        />
         <div className="flex flex-wrap items-center gap-3">
-          {groqKeySet && (
+          {apiKeySet && (
             <StatusBadge tone="success">
               {t("onboarding.stt.existing_key_saved")}
             </StatusBadge>
           )}
-          <button
-            type="button"
-            onClick={() => void openUrl(GROQ_URL)}
-            className="inline-flex items-center gap-1 text-xs text-vx-text-secondary transition-colors hover:text-vx-text-primary"
-          >
-            {t("onboarding.stt.groq.open")}
-            <ExternalLink className="h-3 w-3" />
-          </button>
+          {consoleUrl && (
+            <button
+              type="button"
+              onClick={() => void openUrl(consoleUrl)}
+              className="inline-flex items-center gap-1 rounded-[4px] text-xs font-medium text-vx-text-secondary transition-colors hover:text-vx-text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-vx-accent-ember"
+            >
+              <span>{t("settings.stt.open_console")}</span>
+              <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+            </button>
+          )}
         </div>
       </div>
 
+      {activeProvider.requiresBaseUrl && (
+        <div className="flex flex-col gap-1">
+          <Input
+            label={t("settings.stt.base_url")}
+            type="url"
+            placeholder={t("settings.stt.base_url_placeholder")}
+            value={customBaseUrl}
+            onChange={(e) => onCustomBaseUrlChange(e.target.value)}
+            onBlur={onCustomBaseUrlBlur}
+            aria-invalid={Boolean(baseUrlError)}
+            className={
+              baseUrlError
+                ? "border-vx-semantic-error focus:border-vx-semantic-error focus:ring-vx-semantic-error"
+                : ""
+            }
+            hint={!baseUrlError ? t("settings.stt.base_url_hint") : undefined}
+          />
+          {baseUrlError && (
+            <p role="alert" className="text-xs text-vx-semantic-error">
+              {baseUrlError}
+            </p>
+          )}
+        </div>
+      )}
+
       <Input
-        autoFocus
-        aria-label={t("onboarding.stt.groq.api_key")}
+        autoFocus={!activeProvider.requiresBaseUrl}
+        label={apiKeyLabel}
         type="password"
         showPasswordToggle
-        placeholder={groqKeySet ? "••••••••••••" : "gsk_..."}
+        placeholder={
+          apiKeySet
+            ? t("settings.stt.api_key_saved_placeholder")
+            : (activeProvider.keyPlaceholder ?? "")
+        }
         value={apiKey}
         onChange={(e) => onApiKeyChange(e.target.value)}
       />
 
-      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-        <Select
-          aria-label={t("onboarding.stt.language")}
-          options={[
-            { value: "auto", label: t("onboarding.stt.language_auto") },
-            { value: "id", label: "Bahasa Indonesia" },
-            { value: "en", label: "English" },
-          ]}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        {modelOptions.length > 0 ? (
+          <div className="flex flex-col gap-2">
+            <Select
+              label={t("settings.stt.model_label")}
+              aria-label={t("settings.stt.model_label")}
+              options={modelOptions}
+              value={selectedModelValue}
+              onChange={(e) => onModelSelectChange(e.target.value)}
+            />
+            {customModelSelected && (
+              <Input
+                aria-label={t("settings.stt.model_custom_placeholder")}
+                placeholder={t("settings.stt.model_custom_placeholder")}
+                value={sttModel}
+                onChange={(e) => onCustomModelChange(e.target.value)}
+              />
+            )}
+          </div>
+        ) : (
+          <Input
+            label={t("settings.stt.model_label")}
+            placeholder={t("settings.stt.model_custom_placeholder")}
+            value={sttModel}
+            onChange={(e) => onCustomModelChange(e.target.value)}
+          />
+        )}
+
+        <LanguageSelect
+          label={t("onboarding.stt.language")}
           value={sttLanguage}
-          onChange={(e) => onLanguageChange(e.target.value)}
-          className="w-full sm:w-48"
+          includeAuto={true}
+          onChange={onLanguageChange}
         />
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+        <span className="text-xs text-vx-text-secondary">
+          {t("settings.stt.api_key_hint")}
+        </span>
         <StatusButton
           status={status}
           idleLabel={t("onboarding.stt.test")}
@@ -349,10 +692,108 @@ function GroqSetup({
           errLabel={t("onboarding.stt.test_err")}
           testingLabel={t("onboarding.stt.testing")}
           onClick={onTest}
-          disabled={(!apiKey.trim() && !groqKeySet) || status === "testing"}
+          disabled={!canTest}
         />
       </div>
     </div>
+  );
+}
+
+function AiFormattingCard({
+  choice,
+  canFollowCloud,
+  cloudProviderName,
+  t,
+  onChange,
+}: {
+  choice: AiFormatChoice;
+  canFollowCloud: boolean;
+  cloudProviderName: string;
+  t: TFunc;
+  onChange: (choice: AiFormatChoice) => void;
+}) {
+  const cloudLabel = canFollowCloud
+    ? t("onboarding.stt.ai_format_cloud").replace("Groq", cloudProviderName)
+    : t("onboarding.stt.ai_format_cloud");
+  const reuseNote = t("onboarding.stt.ai_format_reuse_note").replace(
+    "Groq",
+    cloudProviderName,
+  );
+
+  const options: ReadonlyArray<{
+    id: AiFormatChoice;
+    label: string;
+    disabled?: boolean;
+  }> = [
+    { id: "off", label: t("onboarding.stt.ai_format_off") },
+    { id: "cloud", label: cloudLabel, disabled: !canFollowCloud },
+    { id: "rule_based", label: t("onboarding.stt.ai_format_rules") },
+    { id: "later", label: t("onboarding.stt.skip") },
+  ];
+
+  return (
+    <section
+      aria-label={t("onboarding.stt.ai_format_title")}
+      className="flex w-full flex-col gap-3 rounded-[12px] border border-vx-border-subtle bg-vx-bg-surface p-4 text-left"
+    >
+      <div className="flex items-start gap-2">
+        <Sparkles
+          className="mt-0.5 h-4 w-4 shrink-0 text-vx-accent-ember"
+          aria-hidden="true"
+        />
+        <div className="min-w-0">
+          <h2 className="text-sm font-medium text-vx-text-primary">
+            {t("onboarding.stt.ai_format_title")}
+          </h2>
+          <p className="mt-0.5 text-xs text-vx-text-secondary">
+            {t("onboarding.stt.ai_format_desc")}
+          </p>
+        </div>
+      </div>
+
+      <div
+        role="radiogroup"
+        aria-label={t("onboarding.stt.ai_format_title")}
+        className="grid grid-cols-1 gap-2 sm:grid-cols-2"
+      >
+        {options.map((opt) => {
+          const checked = choice === opt.id;
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              role="radio"
+              aria-checked={checked}
+              disabled={opt.disabled}
+              onClick={() => onChange(opt.id)}
+              className={`flex min-h-[38px] items-center gap-2 rounded-[8px] border px-3 py-2 text-left text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-vx-accent-ember disabled:cursor-not-allowed disabled:opacity-45 ${
+                checked
+                  ? "border-vx-accent-ember bg-vx-accent-ember-soft/60 text-vx-text-primary"
+                  : "border-vx-border-subtle bg-vx-bg-subtle text-vx-text-secondary hover:border-vx-border-default hover:text-vx-text-primary"
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border ${
+                  checked
+                    ? "border-vx-accent-ember bg-vx-accent-ember"
+                    : "border-vx-border-strong bg-transparent"
+                }`}
+              >
+                {checked && (
+                  <span className="h-1.5 w-1.5 rounded-full bg-vx-stone-0" />
+                )}
+              </span>
+              <span className="truncate">{opt.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {choice === "cloud" && canFollowCloud && (
+        <p className="text-xs text-vx-text-secondary">{reuseNote}</p>
+      )}
+    </section>
   );
 }
 
@@ -415,17 +856,12 @@ function OfflineSetup({
 
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="flex flex-wrap items-end gap-3">
-          <Select
-            aria-label={t("onboarding.stt.language")}
+          <LanguageSelect
             label={t("onboarding.stt.language")}
-            options={[
-              { value: "auto", label: t("onboarding.stt.language_auto") },
-              { value: "id", label: "Bahasa Indonesia" },
-              { value: "en", label: "English" },
-            ]}
             value={sttLanguage}
-            onChange={(e) => onLanguageChange(e.target.value)}
-            className="w-full sm:w-44"
+            includeAuto={true}
+            onChange={onLanguageChange}
+            className="w-full sm:w-52"
           />
           <Input
             label={t("onboarding.stt.offline.threads")}
@@ -453,7 +889,7 @@ function OfflineSetup({
         />
       </div>
 
-      <p className="text-xs leading-relaxed text-vx-text-muted">
+      <p className="text-xs leading-relaxed text-vx-text-secondary">
         {t("onboarding.stt.offline.full_offline_note")}
       </p>
 
@@ -525,49 +961,6 @@ function OfflineSetup({
   );
 }
 
-function SetupChoice({
-  active,
-  icon,
-  title,
-  body,
-  recommend,
-  onClick,
-}: {
-  active: boolean;
-  icon: ReactNode;
-  title: string;
-  body: string;
-  recommend?: string;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`flex items-start gap-3 rounded-[12px] border p-4 text-left transition-colors ${
-        active
-          ? "border-vx-accent-ember bg-vx-bg-surface text-vx-text-primary"
-          : "border-vx-border-subtle bg-vx-bg-surface text-vx-text-secondary hover:border-vx-border-default hover:text-vx-text-primary"
-      }`}
-    >
-      <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-vx-bg-subtle text-vx-text-secondary">
-        {icon}
-      </span>
-      <span className="flex min-w-0 flex-1 flex-col gap-1">
-        <span className="flex items-center justify-between gap-2">
-          <span className="text-sm font-medium text-vx-text-primary">
-            {title}
-          </span>
-          {recommend && <StatusBadge tone="ember" label={recommend} />}
-        </span>
-        <span className="text-xs leading-relaxed text-vx-text-muted">
-          {body}
-        </span>
-      </span>
-    </button>
-  );
-}
-
 function PathPickerField({
   label,
   placeholder,
@@ -586,7 +979,7 @@ function PathPickerField({
   onBrowse: () => void;
 }) {
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_auto] items-start gap-2">
+    <div className="grid grid-cols-1 items-start gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">
       <Input
         autoFocus={autoFocus}
         label={label}
@@ -599,7 +992,7 @@ function PathPickerField({
         variant="secondary"
         size="md"
         type="button"
-        className="sm:mt-6 whitespace-nowrap"
+        className="whitespace-nowrap sm:mt-6"
         onClick={onBrowse}
       >
         <FolderOpen className="h-3.5 w-3.5" />
@@ -743,7 +1136,7 @@ function StatusButton({
       {...rest}
     >
       {status === "testing" ? (
-        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+        <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
       ) : status === "ok" ? (
         <Check className="h-3.5 w-3.5" />
       ) : status === "fail" || status === "err" ? (

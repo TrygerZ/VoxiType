@@ -119,7 +119,7 @@ export function DataDirectoryStep(props: Props) {
       setError("");
       await useSettingsStore
         .getState()
-        .update("onboarding_resume_step", "hotkey");
+        .update("onboarding_resume_step", "stt_setup");
       await restartApp(force);
       setConfirmRestart(false);
     } catch (e: unknown) {
@@ -148,8 +148,8 @@ export function DataDirectoryStep(props: Props) {
             <ArrowLeft className="h-4 w-4" />
             {t("onboarding.back")}
           </Button>
-          <Button variant="ghost" size="lg" onClick={props.onSkip}>
-            {t("data_directory.skip")}
+          <Button variant="secondary" size="lg" onClick={props.onSkip}>
+            {t("onboarding.data_directory.skip_default")}
           </Button>
           <Button variant="primary" size="lg" onClick={props.onContinue}>
             {t("data_directory.continue")}
@@ -162,7 +162,7 @@ export function DataDirectoryStep(props: Props) {
         <p className="text-xs font-medium text-vx-text-muted">
           {t("data_directory.active")}
         </p>
-        <p className="mt-2 break-all rounded-[8px] border border-vx-border-subtle bg-vx-bg-subtle px-3 py-2 font-mono text-xs text-vx-text-primary">
+        <p className="mt-2 min-h-[34px] break-all rounded-[8px] border border-vx-border-subtle bg-vx-bg-subtle px-3 py-2 font-mono text-xs text-vx-text-primary">
           {activePath || t("data_directory.loading")}
         </p>
 
@@ -205,7 +205,7 @@ export function DataDirectoryStep(props: Props) {
               data-testid="restart-app-button"
             >
               <RotateCw className="h-4 w-4" />
-              {t("data_directory.apply_restart_resume")}
+              {t("onboarding.data_directory.apply_restart_stt")}
             </Button>
           )}
           {pendingRestart && confirmRestart && (

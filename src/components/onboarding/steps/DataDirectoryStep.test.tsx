@@ -8,7 +8,7 @@ import { t } from "../../../lib/i18n";
 describe("DataDirectoryStep", () => {
   const defaultProps = {
     step: "data_directory" as const,
-    currentStepIdx: 4,
+    currentStepIdx: 2,
     t,
     onBack: vi.fn(),
     onSkip: vi.fn(),
@@ -34,6 +34,25 @@ describe("DataDirectoryStep", () => {
     expect(screen.queryByTestId("restart-app-button")).not.toBeInTheDocument();
   });
 
+  it("exposes prominent Use Default & Skip action", async () => {
+    const user = userEvent.setup();
+    const onSkip = vi.fn();
+    vi.mocked(tauri.getDataDirectory).mockResolvedValueOnce({
+      active: "/active/data/dir",
+      default: "/default/data/dir",
+      pending: null,
+      lastError: null,
+    });
+
+    render(<DataDirectoryStep {...defaultProps} onSkip={onSkip} />);
+
+    const skipBtn = await screen.findByRole("button", {
+      name: t("onboarding.data_directory.skip_default"),
+    });
+    await user.click(skipBtn);
+    expect(onSkip).toHaveBeenCalledOnce();
+  });
+
   it("renders pending path and restart button when pending is set", async () => {
     vi.mocked(tauri.getDataDirectory).mockResolvedValueOnce({
       active: "/active/data/dir",
@@ -48,7 +67,9 @@ describe("DataDirectoryStep", () => {
     const pendingElement = await screen.findByTestId("pending-data-directory");
     expect(pendingElement).toBeInTheDocument();
     expect(pendingElement).toHaveTextContent("/pending/restart/dir");
-    expect(screen.getByTestId("restart-app-button")).toBeInTheDocument();
+    expect(screen.getByTestId("restart-app-button")).toHaveTextContent(
+      t("onboarding.data_directory.apply_restart_stt"),
+    );
   });
 
   it("shows restart button after successful apply", async () => {
@@ -234,7 +255,7 @@ describe("DataDirectoryStep", () => {
     expect(tauri.restartApp).toHaveBeenCalledTimes(1);
   });
 
-  it("persists onboarding_resume_step to hotkey before calling restartApp", async () => {
+  it("persists onboarding_resume_step to stt_setup before calling restartApp", async () => {
     const user = userEvent.setup();
     vi.mocked(tauri.getDataDirectory).mockResolvedValueOnce({
       active: "/active/data/dir",
@@ -250,7 +271,10 @@ describe("DataDirectoryStep", () => {
     await user.click(await screen.findByTestId("restart-app-button"));
 
     await waitFor(() => {
-      expect(tauri.updateSetting).toHaveBeenCalledWith("onboarding_resume_step", "hotkey");
+      expect(tauri.updateSetting).toHaveBeenCalledWith(
+        "onboarding_resume_step",
+        "stt_setup",
+      );
       expect(tauri.restartApp).toHaveBeenCalledWith(false);
     });
     const updateOrder = vi.mocked(tauri.updateSetting).mock.invocationCallOrder[0];

@@ -1,7 +1,12 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft, Check, ChevronRight } from "lucide-react";
+import { ArrowLeft, Check, ChevronRight, Loader2, Mic, Square } from "lucide-react";
 
-import { onEvent } from "../../../lib/tauri";
+import {
+  formatTauriError,
+  onEvent,
+  startRecording,
+  stopRecording,
+} from "../../../lib/tauri";
 import { useAppStore } from "../../../stores/appStore";
 import type {
   TranscriptionCompleteEvent,
@@ -37,13 +42,18 @@ export function SmokeTestStep({
   const [text, setText] = useState("");
   const [error, setError] = useState("");
   const [timedOut, setTimedOut] = useState(false);
+  const [manualBusy, setManualBusy] = useState(false);
   const appState = useAppStore((s) => s.state);
+
+  const isRecording = appState === "recording";
+  const isProcessing = appState === "processing";
 
   useEffect(() => {
     const listeners = [
       onEvent<TranscriptionCompleteEvent>("transcription_complete", (event) => {
         setText(event.text);
         setError("");
+        setTimedOut(false);
       }),
       onEvent<TranscriptionErrorEvent>("transcription_error", (event) =>
         setError(event.message),
@@ -58,6 +68,24 @@ export function SmokeTestStep({
     };
   }, []);
 
+  const handleManualToggle = async () => {
+    if (manualBusy || isProcessing) return;
+    setManualBusy(true);
+    try {
+      if (isRecording) {
+        await stopRecording();
+      } else {
+        setError("");
+        setTimedOut(false);
+        await startRecording();
+      }
+    } catch (err: unknown) {
+      setError(formatTauriError(err));
+    } finally {
+      setManualBusy(false);
+    }
+  };
+
   const inlineError = error
     ? `${t("onboarding.smoke_test.error", { message: error })} ${t("onboarding.smoke_test.troubleshoot")}`
     : undefined;
@@ -69,7 +97,7 @@ export function SmokeTestStep({
       currentStepIdx={currentStepIdx}
       t={t}
       title={t("onboarding.smoke_test.title")}
-      description={t("onboarding.smoke_test.body", { key: hotkeyDisplay })}
+      description={t("onboarding.smoke_test.body_v2", { key: hotkeyDisplay })}
       error={inlineError}
       actions={
         <>
@@ -83,7 +111,7 @@ export function SmokeTestStep({
           <Button
             variant="primary"
             size="lg"
-            disabled={!text || busy}
+            disabled={!text || busy || isProcessing}
             onClick={onContinue}
           >
             {t("onboarding.smoke_test.continue")}
@@ -93,20 +121,67 @@ export function SmokeTestStep({
       }
     >
       <div className="flex w-full max-w-md flex-col gap-3.5 rounded-[12px] border border-vx-border-subtle bg-vx-bg-surface p-5 text-left">
-        <div className="flex items-center justify-center gap-3">
-          <StatusBadge tone={appState === "recording" ? "ember" : "neutral"}>
-            {t("onboarding.smoke_test.listening", { key: hotkeyDisplay })}
-          </StatusBadge>
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          {isProcessing ? (
+            <StatusBadge tone="ember">
+              <Loader2
+                className="h-3 w-3 animate-spin motion-reduce:animate-none"
+                aria-hidden="true"
+              />
+              {t("processing")}
+            </StatusBadge>
+          ) : isRecording ? (
+            <StatusBadge tone="ember">{t("recording")}</StatusBadge>
+          ) : (
+            <StatusBadge tone="neutral">
+              {t("onboarding.smoke_test.listening", { key: hotkeyDisplay })}
+            </StatusBadge>
+          )}
           <div className="flex w-16 items-center">
             <Waveform
-              active={appState === "recording"}
+              active={isRecording}
               barClassName="bg-vx-accent-ember"
             />
           </div>
         </div>
 
+        <div className="flex justify-center">
+          <Button
+            type="button"
+            variant={isRecording ? "danger" : "ember"}
+            size="md"
+            disabled={busy || manualBusy || isProcessing}
+            onClick={() => void handleManualToggle()}
+            className="min-h-[40px] w-full sm:w-auto"
+          >
+            {isRecording ? (
+              <>
+                <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                {t("onboarding.smoke_test.stop_btn")}
+              </>
+            ) : (
+              <>
+                <Mic className="h-4 w-4" aria-hidden="true" />
+                {t("onboarding.smoke_test.record_btn")}
+              </>
+            )}
+          </Button>
+        </div>
+
         <div className="flex min-h-24 items-center justify-center rounded-[8px] border border-vx-border-subtle bg-vx-bg-subtle p-4 text-sm">
-          {text ? (
+          {isProcessing ? (
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex items-center justify-center gap-2 text-vx-text-secondary"
+            >
+              <Loader2
+                className="h-4 w-4 animate-spin text-vx-accent-ember motion-reduce:animate-none"
+                aria-hidden="true"
+              />
+              <span>{t("onboarding.smoke_test.processing")}</span>
+            </div>
+          ) : text ? (
             <p className="vx-panel-reveal w-full text-left leading-relaxed text-vx-text-primary">
               {text}
             </p>
@@ -117,15 +192,18 @@ export function SmokeTestStep({
           )}
         </div>
 
-        {timedOut && !text && !error && (
-          <p className="text-center text-xs text-vx-text-muted">
+        {timedOut && !text && !error && !isRecording && !isProcessing && (
+          <p className="text-center text-xs text-vx-text-secondary">
             {t("onboarding.smoke_test.timeout")}
           </p>
         )}
 
-        {text && (
-          <p className="flex items-center justify-center gap-1.5 text-xs text-vx-semantic-success">
-            <Check className="h-3.5 w-3.5" />
+        {text && !isProcessing && (
+          <p
+            role="status"
+            className="flex items-center justify-center gap-1.5 text-xs text-vx-semantic-success"
+          >
+            <Check className="h-3.5 w-3.5" aria-hidden="true" />
             <span>
               {t("onboarding.smoke_test.success")} ·{" "}
               {t("onboarding.smoke_test.words", { count: wordCount })}
