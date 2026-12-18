@@ -130,9 +130,7 @@ pub async fn pick_audio_files<R: Runtime>(
     pick_gated_files(&app, &state, PICKER_KIND_AUDIO_FILE, MAX_BATCH_FILES).await
 }
 
-const SUPPORTED_AUDIO_EXTENSIONS: &[&str] = &[
-    "mp3", "wav", "m4a", "aac", "flac", "ogg", "opus", "webm", "wma",
-];
+const SUPPORTED_AUDIO_EXTENSIONS: &[&str] = &["mp3", "wav", "m4a", "aac", "flac", "ogg"];
 
 fn has_supported_audio_extension(path: &Path) -> bool {
     path.extension()

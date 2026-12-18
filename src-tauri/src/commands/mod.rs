@@ -26,6 +26,8 @@ pub use snippets::*;
 pub use stats::*;
 
 #[cfg(test)]
+mod history_file_tests;
+#[cfg(test)]
 mod settings_runtime_tests;
 
 use crate::error::AppError;

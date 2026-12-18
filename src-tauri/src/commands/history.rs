@@ -21,13 +21,22 @@ pub fn get_history(
 /// Longest accepted search query.
 const MAX_SEARCH_QUERY_LEN: usize = 1024;
 
+pub(crate) fn search_history_inner(
+    db: &crate::storage::Database,
+    query: &str,
+    filter: Option<HistoryFilter>,
+) -> std::result::Result<Vec<TranscriptionEntry>, AppError> {
+    super::check_len("search query", query, MAX_SEARCH_QUERY_LEN)?;
+    HistoryRepository::new(db).search(query, &filter.unwrap_or_default())
+}
+
 #[tauri::command]
 pub fn search_history(
     state: State<'_, AppStateInner>,
     query: String,
+    filter: Option<HistoryFilter>,
 ) -> std::result::Result<Vec<TranscriptionEntry>, AppError> {
-    super::check_len("search query", &query, MAX_SEARCH_QUERY_LEN)?;
-    HistoryRepository::new(&state.db).search(&query)
+    search_history_inner(&state.db, &query, filter)
 }
 
 #[tauri::command]
