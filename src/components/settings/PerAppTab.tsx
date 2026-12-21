@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Crosshair, Plus, Trash2 } from "lucide-react";
 
 import { invokeAction } from "../../lib/invokeAction";
 import { useT } from "../../lib/i18n";
+import { formatCustomModeId, parseCustomModeId } from "../../lib/modeTemplates";
 import { getBooleanSetting } from "../../lib/settingsGuards";
 import {
   deletePerAppMode,
@@ -12,6 +13,7 @@ import {
   setPerAppMode,
 } from "../../lib/tauri";
 import { usePlatform } from "../../lib/usePlatform";
+import { useCustomModesStore } from "../../stores/customModesStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import type { PerAppMode } from "../../types/app";
 import { Button } from "../ui/Button";
@@ -32,6 +34,10 @@ export function PerAppTab() {
   const supported = platform !== "macos" && platform !== "linux";
   const settings = useSettingsStore((s) => s.settings);
   const update = useSettingsStore((s) => s.update);
+  const customModes = useCustomModesStore((s) => s.modes);
+  const customModesLoaded = useCustomModesStore((s) => s.loaded);
+  const customModesLoading = useCustomModesStore((s) => s.loading);
+  const loadCustomModes = useCustomModesStore((s) => s.load);
   const [modes, setModes] = useState<PerAppMode[]>([]);
   const [runningApps, setRunningApps] = useState<string[]>([]);
   const [activeApp, setActiveApp] = useState<string | null>(null);
@@ -77,6 +83,12 @@ export function PerAppTab() {
       clearDetectTimer();
     };
   }, [loadRules, supported]);
+
+  useEffect(() => {
+    if (!customModesLoaded && !customModesLoading) {
+      void loadCustomModes();
+    }
+  }, [customModesLoaded, customModesLoading, loadCustomModes]);
 
   const captureActiveApp = async () => {
     setBusy(true);
@@ -173,11 +185,31 @@ export function PerAppTab() {
   };
 
   const perAppOn = getBooleanSetting(settings.per_app_mode, false);
-  const modeOptions = [
-    { value: "dictation", label: t("settings.modes.dictation") },
-    { value: "message", label: t("settings.modes.message") },
-    { value: "email", label: t("settings.modes.email") },
-  ];
+  const modeOptions = useMemo(
+    () => [
+      { value: "dictation", label: t("settings.modes.dictation") },
+      { value: "message", label: t("settings.modes.message") },
+      { value: "email", label: t("settings.modes.email") },
+      ...customModes.map((cm) => ({
+        value: formatCustomModeId(cm.id),
+        label: cm.name,
+      })),
+    ],
+    [t, customModes],
+  );
+
+  const getRowModeOptions = (ruleModeId: string) => {
+    if (modeOptions.some((opt) => opt.value === ruleModeId)) {
+      return modeOptions;
+    }
+    if (parseCustomModeId(ruleModeId) !== null) {
+      return [
+        ...modeOptions,
+        { value: ruleModeId, label: t("home.custom_modes_btn") },
+      ];
+    }
+    return modeOptions;
+  };
 
   return (
     <div>
@@ -313,7 +345,7 @@ export function PerAppTab() {
                       aria-label={t("settings.app_rules.rule_mode_aria", {
                         app: m.app_process_name,
                       })}
-                      options={modeOptions}
+                      options={getRowModeOptions(m.mode_id)}
                       value={m.mode_id}
                       disabled={busy}
                       onChange={(e) =>
