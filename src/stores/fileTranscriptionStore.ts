@@ -15,6 +15,7 @@ import {
 } from "../lib/tauri";
 import { t } from "../lib/i18n";
 import { findLanguage } from "../lib/languages";
+import { formatCustomModeId, parseCustomModeId } from "../lib/modeTemplates";
 import { getSttProvider } from "../lib/providers";
 import { toast } from "../components/ui/Toast";
 import { useHistoryStore } from "./historyStore";
@@ -66,11 +67,26 @@ export function normalizeFileLanguage(value: unknown): SttLanguageId {
   return "auto";
 }
 
+const BUILT_IN_FILE_MODES = new Set(["dictation", "message", "email"]);
+
+export function normalizeFileMode(value: unknown): string {
+  if (typeof value !== "string") return "dictation";
+  const trimmed = value.trim();
+  if (BUILT_IN_FILE_MODES.has(trimmed)) return trimmed;
+  const customId = parseCustomModeId(trimmed);
+  if (customId && customId.trim().length > 0) {
+    return formatCustomModeId(customId.trim());
+  }
+  return "dictation";
+}
+
 function normalizeOptions(options: FileJobOptions): FileJobOptions {
   return {
     stt_engine: normalizeSttEngine(options.stt_engine),
     language: normalizeFileLanguage(options.language),
     llm_engine: normalizeFileLlmEngine(options.llm_engine),
+    mode: normalizeFileMode(options.mode),
+    include_timestamps: Boolean(options.include_timestamps),
     apply_dictionary: Boolean(options.apply_dictionary),
   };
 }
@@ -92,6 +108,14 @@ function normalizeOptionsPatch(
       patch.llm_engine !== undefined
         ? normalizeFileLlmEngine(patch.llm_engine as LlmEngineId | null)
         : current.llm_engine,
+    mode:
+      patch.mode !== undefined
+        ? normalizeFileMode(patch.mode)
+        : normalizeFileMode(current.mode),
+    include_timestamps:
+      patch.include_timestamps !== undefined
+        ? Boolean(patch.include_timestamps)
+        : Boolean(current.include_timestamps),
     apply_dictionary:
       patch.apply_dictionary !== undefined
         ? Boolean(patch.apply_dictionary)
@@ -169,10 +193,12 @@ interface FileTranscriptionStore {
   /** True after a user-initiated cancel, so the panel can say so neutrally. */
   cancelled: boolean;
   exportFormat: TranscriptExportFormat;
+  exportIncludeTimestamps: boolean;
   exporting: boolean;
   setOptions: (patch: Partial<FileJobOptions>) => void;
   initOptions: (defaults: FileJobOptions) => void;
   setExportFormat: (format: TranscriptExportFormat) => void;
+  setExportIncludeTimestamps: (include: boolean) => void;
   pick: () => Promise<void>;
   addDroppedPaths: (paths: string[]) => Promise<void>;
   remove: (path: string) => void;
@@ -251,6 +277,7 @@ export const useFileTranscriptionStore = create<FileTranscriptionStore>(
       status: "idle",
       cancelled: false,
       exportFormat: "txt",
+      exportIncludeTimestamps: false,
       exporting: false,
 
       initOptions: (defaults) => {
@@ -264,6 +291,9 @@ export const useFileTranscriptionStore = create<FileTranscriptionStore>(
       },
 
       setExportFormat: (exportFormat) => set({ exportFormat }),
+
+      setExportIncludeTimestamps: (exportIncludeTimestamps) =>
+        set({ exportIncludeTimestamps }),
 
       pick: async () => {
         const { picking, status } = get();
@@ -336,7 +366,13 @@ export const useFileTranscriptionStore = create<FileTranscriptionStore>(
       },
 
       exportFiles: async (paths) => {
-        const { exporting, exportFormat, items } = get();
+        const {
+          exporting,
+          exportFormat,
+          exportIncludeTimestamps,
+          options,
+          items,
+        } = get();
         const ready = items.filter((item) => paths.includes(item.path) && item.result);
         if (exporting || ready.length === 0) return null;
         set({ exporting: true });
@@ -346,7 +382,14 @@ export const useFileTranscriptionStore = create<FileTranscriptionStore>(
           return await exportTranscripts(
             directory,
             exportFormat,
-            ready.map((item) => ({ source_path: item.path, text: item.result?.text ?? "" })),
+            ready.map((item) => ({
+              source_path: item.path,
+              text: item.result?.text ?? "",
+              segments: item.result?.segments ?? null,
+              duration_ms: item.result?.duration_ms ?? null,
+              language: options?.language ?? null,
+              include_timestamps: exportIncludeTimestamps,
+            })),
           );
         } finally {
           set({ exporting: false });

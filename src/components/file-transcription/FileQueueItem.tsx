@@ -5,6 +5,11 @@ import { useT } from "../../lib/i18n";
 import type { FileItem } from "../../stores/fileTranscriptionStore";
 import type { StageIssue } from "../../types/app";
 import type { FileTranscriptionProgressEvent } from "../../types/events";
+import {
+  getTranscriptCopyText,
+  TranscriptView,
+  type TranscriptViewTab,
+} from "../common/TranscriptView";
 import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
 import { StatusBadge } from "../ui/StatusBadge";
@@ -141,6 +146,7 @@ export function FileQueueItem({
   const t = useT();
   const { copied, copy } = useCopyFeedback(t);
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
+  const [viewTab, setViewTab] = useState<TranscriptViewTab>("formatted");
   const open = userOpen ?? defaultOpen;
   const now = useNow(item.status === "running");
   const name = fileName(item.path);
@@ -232,6 +238,11 @@ export function FileQueueItem({
   }
 
   if (item.status === "done" && result) {
+    const copyText = getTranscriptCopyText({
+      tab: viewTab,
+      text: result.text,
+      segments: result.segments,
+    });
     const toggleButton = (
       <IconButton
         size="sm"
@@ -272,7 +283,7 @@ export function FileQueueItem({
               <Button
                 variant="secondary"
                 size="sm"
-                onClick={() => void copy(result.text)}
+                onClick={() => void copy(copyText)}
               >
                 {copied ? t("file.copied") : t("file.copy")}
               </Button>
@@ -322,9 +333,15 @@ export function FileQueueItem({
 
               <div
                 aria-label={`${t("file.result_label")}: ${name}`}
-                className="bg-vx-bg-subtle border border-vx-border-subtle rounded-[6px] px-3.5 py-2.5 text-[14px] leading-6 text-vx-text-primary whitespace-pre-wrap"
+                className="bg-vx-bg-subtle border border-vx-border-subtle rounded-[6px] px-3.5 py-2.5"
               >
-                {result.text}
+                <TranscriptView
+                  text={result.text}
+                  segments={result.segments}
+                  activeTab={viewTab}
+                  onTabChange={setViewTab}
+                  llmIssue={result.llm_issue}
+                />
               </div>
             </>
           )}
@@ -357,7 +374,7 @@ export function FileQueueItem({
             <Button
               variant="secondary"
               size="sm"
-              onClick={() => void copy(result.text)}
+              onClick={() => void copy(copyText)}
             >
               {copied ? t("file.copied") : t("file.copy")}
             </Button>
@@ -376,9 +393,15 @@ export function FileQueueItem({
         {open && (
           <div
             aria-label={`${t("file.result_label")}: ${name}`}
-            className="bg-vx-bg-subtle border border-vx-border-subtle rounded-[6px] px-3.5 py-2.5 text-[14px] leading-6 text-vx-text-primary whitespace-pre-wrap"
+            className="bg-vx-bg-subtle border border-vx-border-subtle rounded-[6px] px-3.5 py-2.5"
           >
-            {result.text}
+            <TranscriptView
+              text={result.text}
+              segments={result.segments}
+              activeTab={viewTab}
+              onTabChange={setViewTab}
+              llmIssue={result.llm_issue}
+            />
           </div>
         )}
       </li>

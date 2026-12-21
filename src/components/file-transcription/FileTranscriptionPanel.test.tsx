@@ -5,6 +5,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { FileTranscriptionPanel } from "./FileTranscriptionPanel";
 import { formatElapsed } from "./FileQueueItem";
 import * as tauri from "../../lib/tauri";
+import { useCustomModesStore } from "../../stores/customModesStore";
 import { useFileTranscriptionStore, type FileItem } from "../../stores/fileTranscriptionStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useToastStore } from "../../stores/toastStore";
@@ -34,6 +35,7 @@ const done = (path: string, text: string, startedAt: number, finishedAt: number)
 describe("FileTranscriptionPanel", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    useCustomModesStore.getState().reset();
     useToastStore.setState({ toasts: [] });
     useSettingsStore.setState({ settings: { groq_api_key_set: true, llm_engine: "groq" } });
     useFileTranscriptionStore.setState({
@@ -43,6 +45,7 @@ describe("FileTranscriptionPanel", () => {
       status: "idle",
       cancelled: false,
       exportFormat: "txt",
+      exportIncludeTimestamps: false,
       exporting: false,
     });
   });
@@ -464,5 +467,202 @@ describe("FileTranscriptionPanel", () => {
     render(<FileTranscriptionPanel />);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Start/ })).toBeEnabled();
+  });
+
+  it("shows Mode select with custom modes when LLM is enabled, clamps deleted mode, and coerces active_mode file", async () => {
+    const meetingMode = {
+      id: "m-1",
+      name: "Meeting Notes",
+      prompt: "Summarize decisions.",
+      icon: "file-text",
+      default_language: null,
+      sort_order: 0,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    vi.mocked(tauri.getCustomModes).mockResolvedValueOnce([meetingMode]);
+    useSettingsStore.setState({
+      settings: { groq_api_key_set: true, llm_engine: "groq", active_mode: "file" },
+    });
+
+    render(<FileTranscriptionPanel />);
+
+    expect(useFileTranscriptionStore.getState().options?.mode).toBe("dictation");
+    expect(screen.queryByLabelText("Formatting mode")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("switch", { name: "Clean up with LLM" }));
+
+    const modeSelect = (await screen.findByLabelText("Formatting mode")) as HTMLSelectElement;
+    await waitFor(() => {
+      expect(Array.from(modeSelect.options).map((o) => o.value)).toEqual([
+        "dictation",
+        "message",
+        "email",
+        "custom:m-1",
+      ]);
+    });
+
+    fireEvent.change(modeSelect, { target: { value: "custom:m-1" } });
+    expect(useFileTranscriptionStore.getState().options?.mode).toBe("custom:m-1");
+
+    act(() => {
+      useCustomModesStore.setState({ modes: [], loaded: true, loading: false });
+    });
+    expect(modeSelect).toHaveValue("dictation");
+  });
+
+  it("toggles Include timestamps option switch", () => {
+    render(<FileTranscriptionPanel />);
+
+    const tsSwitch = screen.getByRole("switch", { name: "Include timestamps" });
+    expect(tsSwitch).toHaveAttribute("aria-checked", "false");
+
+    fireEvent.click(tsSwitch);
+    expect(tsSwitch).toHaveAttribute("aria-checked", "true");
+    expect(useFileTranscriptionStore.getState().options?.include_timestamps).toBe(true);
+  });
+
+  it("exposes all 7 export formats in 2 optgroups and toggles timestamp export option and helper note", () => {
+    const segments = [{ start_ms: 0, end_ms: 3000, text: "Opening line." }];
+    useFileTranscriptionStore.setState({
+      items: [
+        item(MEETING, {
+          status: "done",
+          result: {
+            id: "seg-1",
+            text: "Opening line.",
+            word_count: 2,
+            duration_ms: 3000,
+            segments,
+            stt_issue: null,
+            llm_issue: null,
+          },
+        }),
+      ],
+    });
+
+    render(<FileTranscriptionPanel />);
+
+    const exportSelect = screen.getByLabelText("Export format") as HTMLSelectElement;
+    const groups = Array.from(exportSelect.querySelectorAll("optgroup"));
+    expect(groups.map((g) => g.label)).toEqual(["Documents", "Subtitles & Data"]);
+    expect(Array.from(groups[0].querySelectorAll("option")).map((o) => o.value)).toEqual([
+      "txt",
+      "docx",
+      "pdf",
+      "md",
+    ]);
+    expect(Array.from(groups[1].querySelectorAll("option")).map((o) => o.value)).toEqual([
+      "srt",
+      "vtt",
+      "json",
+    ]);
+
+    const includeTsSwitch = screen.getByRole("switch", {
+      name: "Include [MM:SS] timestamps",
+    });
+    fireEvent.click(includeTsSwitch);
+    expect(useFileTranscriptionStore.getState().exportIncludeTimestamps).toBe(true);
+
+    fireEvent.change(exportSelect, { target: { value: "md" } });
+    expect(
+      screen.queryByRole("switch", { name: "Include [MM:SS] timestamps" }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.change(exportSelect, { target: { value: "srt" } });
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+    act(() => {
+      useFileTranscriptionStore.setState({
+        items: [done(MEETING, "No segments here", 0, 2000)],
+      });
+    });
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Segments unavailable - single-cue fallback will be exported",
+    );
+
+    fireEvent.change(exportSelect, { target: { value: "pdf" } });
+    expect(
+      screen.queryByRole("switch", { name: "Include [MM:SS] timestamps" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("switches TranscriptView tabs in FileQueueItem and copies tab-aware text for clean and partial results", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = window.navigator.clipboard;
+    Object.defineProperty(window.navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const segments = [
+      { start_ms: 0, end_ms: 12000, text: "Welcome everyone." },
+      { start_ms: 75000, end_ms: 80000, text: "Review metrics." },
+    ];
+    useFileTranscriptionStore.setState({
+      items: [
+        item(MEETING, {
+          status: "done",
+          result: {
+            id: "clean-ts",
+            text: "Welcome everyone. Review metrics.",
+            word_count: 4,
+            duration_ms: 80000,
+            segments,
+            stt_issue: null,
+            llm_issue: null,
+          },
+        }),
+      ],
+    });
+
+    try {
+      const { rerender } = render(<FileTranscriptionPanel />);
+
+      fireEvent.click(screen.getByRole("tab", { name: "Timestamps" }));
+      expect(screen.getByText("00:00")).toBeInTheDocument();
+      expect(screen.getByText("01:15")).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledWith(
+          "[00:00] Welcome everyone.\n[01:15] Review metrics.",
+        );
+      });
+
+      act(() => {
+        useFileTranscriptionStore.setState({
+          items: [
+            item(MEETING, {
+              status: "done",
+              result: {
+                id: "partial-ts",
+                text: "Welcome everyone. Review metrics.",
+                word_count: 4,
+                duration_ms: 80000,
+                segments,
+                stt_issue: null,
+                llm_issue: { count: 1, total: 2, reason: "timeout" },
+              },
+            }),
+          ],
+        });
+      });
+      rerender(<FileTranscriptionPanel />);
+
+      expect(screen.getByText("Partial LLM")).toBeInTheDocument();
+      expect(screen.getByText("1 of 2 segments kept as raw text")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: /^(Copy|Copied)$/ }));
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledTimes(2);
+        expect(writeText).toHaveBeenLastCalledWith(
+          "[00:00] Welcome everyone.\n[01:15] Review metrics.",
+        );
+      });
+    } finally {
+      Object.defineProperty(window.navigator, "clipboard", {
+        value: originalClipboard,
+        configurable: true,
+      });
+    }
   });
 });
