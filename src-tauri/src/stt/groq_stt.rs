@@ -9,7 +9,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde::Deserialize;
 
-use super::types::GroqSttConfig;
+use super::types::{GroqSttConfig, TranscriptSegment};
 use super::{SttConfig, SttEngine, TranscriptionResult};
 use crate::error::{AppError, Result};
 
@@ -113,24 +113,68 @@ impl GroqSttEngine {
         )
         .await?;
 
-        let parsed: GroqResponse = serde_json::from_str(&body)?;
-        let confidence = compute_confidence(&parsed.segments);
-
-        let whisper_lang = normalize_language(parsed.language.as_deref());
-        let text = parsed.text.trim().to_string();
-        let language = resolve_detected_language(&text, &whisper_lang, &config.language);
-        Ok(TranscriptionResult {
-            text,
-            confidence,
-            language,
-            duration_ms: parsed.duration.map(|d| (d * 1000.0) as u64).unwrap_or(0),
-            segments: Vec::new(),
-        })
+        parse_groq_response(&body, config)
     }
+}
+
+pub(super) fn secs_to_ms(secs: Option<f64>) -> Option<u64> {
+    secs.filter(|s| s.is_finite() && *s >= 0.0)
+        .map(|s| (s * 1000.0).round() as u64)
+}
+
+pub(super) fn build_segment(
+    start: Option<f64>,
+    end: Option<f64>,
+    text: &str,
+    speaker: Option<String>,
+) -> Option<TranscriptSegment> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let start_ms = secs_to_ms(start)?;
+    let end_ms = secs_to_ms(end)?.max(start_ms);
+    Some(TranscriptSegment {
+        start_ms,
+        end_ms,
+        text: trimmed.to_string(),
+        raw_text: None,
+        speaker,
+    })
+}
+
+fn parse_groq_segments(segments: &[GroqSegment]) -> Vec<TranscriptSegment> {
+    segments
+        .iter()
+        .filter_map(|seg| build_segment(seg.start, seg.end, seg.text.as_deref()?, None))
+        .collect()
+}
+
+pub(crate) fn parse_groq_response(body: &str, config: &SttConfig) -> Result<TranscriptionResult> {
+    let parsed: GroqResponse = serde_json::from_str(body)?;
+    let confidence = compute_confidence(&parsed.segments);
+    let segments = parse_groq_segments(&parsed.segments);
+
+    let whisper_lang = normalize_language(parsed.language.as_deref());
+    let text = parsed.text.trim().to_string();
+    let language = resolve_detected_language(&text, &whisper_lang, &config.language);
+    Ok(TranscriptionResult {
+        text,
+        confidence,
+        language,
+        duration_ms: parsed.duration.map(|d| (d * 1000.0) as u64).unwrap_or(0),
+        segments,
+    })
 }
 
 #[derive(Debug, Deserialize)]
 struct GroqSegment {
+    #[serde(default)]
+    start: Option<f64>,
+    #[serde(default)]
+    end: Option<f64>,
+    #[serde(default)]
+    text: Option<String>,
     /// Average log-probability of tokens in this segment (from verbose_json).
     /// Higher (less negative) = more confident transcription. Used as a
     /// language-correctness signal: when Whisper transcribes in the wrong
@@ -671,6 +715,9 @@ mod tests {
         // avg_logprob = -0.5 maps directly to threshold 0.75 in compute_confidence.
         let target_logprob = (ID_VERIFICATION_CONFIDENCE_THRESHOLD - 1.0) * 2.0;
         let seg = GroqSegment {
+            start: None,
+            end: None,
+            text: None,
             avg_logprob: Some(target_logprob),
         };
         let conf = compute_confidence(&[seg]).expect("confidence computed");
@@ -681,6 +728,9 @@ mod tests {
 
         // Confident segment (-0.3 -> 0.85) is >= threshold.
         let confident_seg = GroqSegment {
+            start: None,
+            end: None,
+            text: None,
             avg_logprob: Some(-0.3),
         };
         assert!(
@@ -690,6 +740,9 @@ mod tests {
 
         // Misdetected segment (-1.2 -> 0.40) is < threshold.
         let doubtful_seg = GroqSegment {
+            start: None,
+            end: None,
+            text: None,
             avg_logprob: Some(-1.2),
         };
         assert!(
@@ -703,7 +756,12 @@ mod tests {
         // Empty segments and segments missing avg_logprob (schema drift) are
         // unknown, never a silently-optimistic 1.0.
         assert_eq!(compute_confidence(&[]), None);
-        let no_logprob = GroqSegment { avg_logprob: None };
+        let no_logprob = GroqSegment {
+            start: None,
+            end: None,
+            text: None,
+            avg_logprob: None,
+        };
         assert_eq!(compute_confidence(&[no_logprob]), None);
     }
 

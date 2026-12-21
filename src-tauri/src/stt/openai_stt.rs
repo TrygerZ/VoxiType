@@ -3,8 +3,8 @@
 use async_trait::async_trait;
 use serde::Deserialize;
 
-use super::groq_stt::{encode_wav_16k_mono, normalize_language};
-use super::types::{OpenAiSttConfig, SttConfig, TranscriptionResult};
+use super::groq_stt::{build_segment, encode_wav_16k_mono, normalize_language};
+use super::types::{OpenAiSttConfig, SttConfig, TranscriptSegment, TranscriptionResult};
 use super::{
     duration_ms_from_secs, explicit_language, non_empty_or, read_stt_response, wav_multipart_part,
     SttEngine, CLOUD_STT_MAX_RETRIES, CLOUD_STT_RETRY_BASE_DELAY, CLOUD_STT_UPLOAD_TIMEOUT,
@@ -23,12 +23,31 @@ pub struct OpenAiSttEngine {
 }
 
 #[derive(Debug, Deserialize)]
+struct OpenAiSegment {
+    #[serde(default)]
+    start: Option<f64>,
+    #[serde(default)]
+    end: Option<f64>,
+    #[serde(default)]
+    text: String,
+}
+
+#[derive(Debug, Deserialize)]
 struct OpenAiSttResponse {
     text: String,
     #[serde(default)]
     language: Option<String>,
     #[serde(default)]
     duration: Option<f64>,
+    #[serde(default)]
+    segments: Vec<OpenAiSegment>,
+}
+
+fn parse_openai_segments(segments: &[OpenAiSegment]) -> Vec<TranscriptSegment> {
+    segments
+        .iter()
+        .filter_map(|seg| build_segment(seg.start, seg.end, &seg.text, None))
+        .collect()
 }
 
 fn provider_label(is_custom: bool) -> &'static str {
@@ -126,7 +145,7 @@ impl OpenAiSttEngine {
             confidence: None,
             language: normalize_language(lang_raw),
             duration_ms: duration_ms_from_secs(parsed.duration, sample_count),
-            segments: Vec::new(),
+            segments: parse_openai_segments(&parsed.segments),
         })
     }
 }

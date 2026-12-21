@@ -28,6 +28,8 @@ pub mod util;
 #[cfg(test)]
 mod v0100_u31_tests;
 #[cfg(test)]
+mod v0100_u32_tests;
+#[cfg(test)]
 mod v090_u21_tests;
 #[cfg(test)]
 mod v090_u22_tests;
