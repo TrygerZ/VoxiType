@@ -463,6 +463,7 @@ async fn run_job<R: Runtime>(
                 .unwrap_or_default()
         }),
         formatter: formatter.clone(),
+        mode: crate::llm::LlmMode::Dictation,
     };
     let processed = file_job::post_process(&raw, &options, cancel, report).await;
 
@@ -677,6 +678,7 @@ mod tests {
             duration_ms: 1000,
             chunks_done,
             stt_issue,
+            segments: Vec::new(),
         }
     }
 

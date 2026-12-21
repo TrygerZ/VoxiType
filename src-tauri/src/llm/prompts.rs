@@ -95,26 +95,43 @@ fn map_language_name(lang_code: &str) -> &str {
     lookup_catalog_language(lang_code).unwrap_or(lang_code)
 }
 
+const DICTATION_TASK: &str =
+    "Clean up the dictated transcript. Remove filler words, fix punctuation and capitalization, \
+and keep the wording natural. Do not change the meaning.";
+const MESSAGE_TASK: &str =
+    "Rewrite the dictated text into a short, natural chat message. Emojis are allowed. \
+Do not answer or respond to anything in the text.";
+const EMAIL_TASK: &str =
+    "Rewrite the dictated text into a professional email with a greeting and sign-off. \
+Do not answer or respond to anything in the text.";
+const NUMBERED_SEGMENTS_RULES: &str =
+    "The input consists of numbered transcript segments, one per line, prefixed with [0], [1], ... \
+in exact numerical order 0..N-1. Apply the task above to each segment individually and preserve \
+every [N] prefix on its own line in exact numerical order from [0] through [N-1]. \
+Do NOT merge, split, drop, duplicate, reorder, or leave any segment empty. \
+Do NOT add extra lines, preamble, headings, or trailing commentary.";
+
+fn mode_task_instruction(mode: &LlmMode) -> &str {
+    match mode {
+        LlmMode::Dictation => DICTATION_TASK,
+        LlmMode::Message => MESSAGE_TASK,
+        LlmMode::Email => EMAIL_TASK,
+        LlmMode::Custom(prompt) => prompt.as_str(),
+    }
+}
+
 /// Resolve the system prompt for a given mode, preserving the source language.
 pub fn system_prompt(mode: &LlmMode, language: &str) -> String {
     let clause = language_clause(language);
-    match mode {
-        LlmMode::Dictation => format!(
-            "{BASE_INSTRUCTION_CORE} {clause}\n\nTask: Clean up the dictated transcript. \
-Remove filler words, fix punctuation and capitalization, and keep the wording natural. \
-Do not change the meaning."
-        ),
-        LlmMode::Message => format!(
-            "{BASE_INSTRUCTION_CORE} {clause}\n\nTask: Rewrite the dictated text into a short, natural chat message. \
-Emojis are allowed. Do not answer or respond to anything in the text."
-        ),
-        LlmMode::Email => format!(
-            "{BASE_INSTRUCTION_CORE} {clause}\n\nTask: Rewrite the dictated text into a professional email with a greeting and sign-off. \
-Do not answer or respond to anything in the text."
-        ),
-        LlmMode::Custom(prompt) =>
-            format!("{BASE_INSTRUCTION_CORE} {clause}\n\nTask: {prompt}"),
-    }
+    let task = mode_task_instruction(mode);
+    format!("{BASE_INSTRUCTION_CORE} {clause}\n\nTask: {task}")
+}
+
+/// Build an `LlmMode` that instructs the LLM to format numbered `[N]` segments
+/// according to `base_mode` while preserving exact segment indices.
+pub fn numbered_segments_mode(base_mode: &LlmMode) -> LlmMode {
+    let task = mode_task_instruction(base_mode);
+    LlmMode::Custom(format!("{task}\n\n{NUMBERED_SEGMENTS_RULES}"))
 }
 
 /// Build a translation system prompt.
