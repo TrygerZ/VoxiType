@@ -313,4 +313,23 @@ describe("HistoryPanel split editorial reader", () => {
     await user.click(screen.getByRole("button", { name: "Confirm" }));
     expect(tauri.clearHistory).toHaveBeenCalledWith(true);
   });
+
+  it("preserves a fallback option in the mode filter when a filtered custom mode was deleted", () => {
+    useHistoryStore.setState({
+      items: [],
+      loading: false,
+      error: null,
+      query: "",
+      modeFilter: "custom:deleted-id",
+      pinnedOnly: false,
+      hasMore: false,
+    });
+
+    render(<HistoryPanel />);
+
+    const select = screen.getByRole("combobox", {
+      name: t("history.mode_filter"),
+    });
+    expect(select).toHaveValue("custom:deleted-id");
+  });
 });

@@ -1,6 +1,5 @@
 import {
   type FormEvent,
-  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactElement,
   useEffect,
@@ -105,7 +104,7 @@ function getFocusableElements(container: HTMLElement): HTMLElement[] {
 }
 
 function trapTabFocus(
-  event: ReactKeyboardEvent<HTMLDivElement>,
+  event: KeyboardEvent,
   container: HTMLElement,
 ): void {
   const focusable = getFocusableElements(container);
@@ -211,19 +210,24 @@ export function CustomModeEditor({
     return null;
   };
 
-  const handleDialogKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape") {
-      if (saving) return;
-      event.preventDefault();
-      event.stopPropagation();
-      onClose();
-      return;
-    }
+  useEffect(() => {
+    const handleDocumentKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        if (saving) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+        return;
+      }
 
-    if (event.key === "Tab" && dialogRef.current) {
-      trapTabFocus(event, dialogRef.current);
-    }
-  };
+      if (event.key === "Tab" && dialogRef.current) {
+        trapTabFocus(event, dialogRef.current);
+      }
+    };
+
+    document.addEventListener("keydown", handleDocumentKeyDown);
+    return () => document.removeEventListener("keydown", handleDocumentKeyDown);
+  }, [saving, onClose]);
 
   const handleBackdropClick = (event: ReactMouseEvent<HTMLDivElement>) => {
     if (event.target === event.currentTarget && !saving) {
@@ -303,7 +307,7 @@ export function CustomModeEditor({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-4"
       onClick={handleBackdropClick}
     >
       <div
@@ -311,8 +315,8 @@ export function CustomModeEditor({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        onKeyDown={handleDialogKeyDown}
-        className="max-h-[calc(100vh-32px)] w-full max-w-lg overflow-y-auto rounded-[14px] border border-vx-border-default bg-vx-bg-surface p-5 shadow-vx-dock"
+        tabIndex={-1}
+        className="max-h-[calc(100vh-32px)] w-full max-w-lg overflow-y-auto rounded-[14px] border border-vx-border-default bg-vx-bg-surface p-5 shadow-vx-dock focus:outline-none"
       >
         <div className="mb-4 flex items-center justify-between gap-3">
           <h2

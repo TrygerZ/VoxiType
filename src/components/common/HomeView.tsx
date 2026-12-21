@@ -859,7 +859,7 @@ function CustomModesDropdown({
         <div
           role="menu"
           aria-label={t("home.custom_modes_group")}
-          className="absolute right-0 top-full z-40 mt-1.5 w-56 max-w-[calc(100vw-32px)] rounded-[10px] border border-vx-border-default bg-vx-bg-elevated p-1.5 shadow-vx-dock"
+          className="absolute right-0 top-full z-40 mt-1.5 max-h-60 w-56 max-w-[calc(100vw-32px)] overflow-y-auto rounded-[10px] border border-vx-border-default bg-vx-bg-elevated p-1.5 shadow-vx-dock"
         >
           <div className="px-2 py-1 text-[11px] font-medium uppercase tracking-[0.08em] text-vx-text-muted">
             {t("home.custom_modes_group")}
@@ -962,7 +962,7 @@ function ModeTranslateCard({
   const targetName = getLanguageLabel(translationTarget);
 
   return (
-    <section className="vx-card-rise vx-stagger-2 bg-vx-bg-surface border border-vx-border-subtle rounded-[12px] px-3.5 py-2.5 lg:px-4 lg:py-3 flex flex-col gap-2 lg:gap-2.5">
+    <section className="relative z-20 vx-card-rise vx-stagger-2 bg-vx-bg-surface border border-vx-border-subtle rounded-[12px] px-3.5 py-2.5 lg:px-4 lg:py-3 flex flex-col gap-2 lg:gap-2.5">
       <div className="flex flex-col sm:flex-row items-stretch gap-1.5">
         <div
           ref={railRef}

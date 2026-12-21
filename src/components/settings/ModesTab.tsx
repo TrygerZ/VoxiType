@@ -104,7 +104,7 @@ function TemplateMenu({
         <div
           role="menu"
           aria-label={t("settings.modes.from_template")}
-          className={`absolute ${positionClass} z-40 mt-1.5 w-64 max-w-[calc(100vw-48px)] rounded-[10px] border border-vx-border-default bg-vx-bg-elevated p-1.5 shadow-vx-dock`}
+          className={`absolute ${positionClass} z-[60] mt-1.5 max-h-64 w-64 max-w-[calc(100vw-48px)] overflow-y-auto rounded-[10px] border border-vx-border-default bg-vx-bg-elevated p-1.5 shadow-vx-dock`}
         >
           {MODE_TEMPLATES.map((tpl) => (
             <button

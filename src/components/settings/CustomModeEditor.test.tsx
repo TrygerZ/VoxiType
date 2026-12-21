@@ -160,7 +160,7 @@ describe("CustomModeEditor", () => {
     expect(tauri.createCustomMode).not.toHaveBeenCalled();
   });
 
-  it("dismisses on Escape key press", async () => {
+  it("dismisses on Escape key press even after clicking non-focusable dialog text", async () => {
     const user = userEvent.setup();
     const onClose = vi.fn();
     render(
@@ -171,6 +171,7 @@ describe("CustomModeEditor", () => {
       />,
     );
 
+    await user.click(screen.getByText("Create Custom Mode"));
     await user.keyboard("{Escape}");
     expect(onClose).toHaveBeenCalledTimes(1);
   });

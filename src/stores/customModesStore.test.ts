@@ -116,4 +116,19 @@ describe("useCustomModesStore", () => {
     expect(useCustomModesStore.getState().modes).toEqual([]);
     expect(useSettingsStore.getState().settings.active_mode).toBe("dictation");
   });
+
+  it("keeps list-level error scoped to load failures without overwriting it on mutation errors", async () => {
+    vi.mocked(createCustomMode).mockRejectedValueOnce(new Error("duplicate name"));
+
+    await expect(
+      useCustomModesStore.getState().create({
+        name: MODE_A.name,
+        prompt: MODE_A.prompt,
+        icon: MODE_A.icon,
+        default_language: null,
+      }),
+    ).rejects.toThrow("duplicate name");
+
+    expect(useCustomModesStore.getState().error).toBeNull();
+  });
 });

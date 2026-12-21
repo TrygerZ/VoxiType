@@ -43,43 +43,26 @@ export const useCustomModesStore = create<CustomModesStore>((set) => ({
   },
 
   create: async (input) => {
-    try {
-      const created = await createCustomMode(input);
-      set((state) => ({ modes: [...state.modes, created], error: null }));
-      return created;
-    } catch (err: unknown) {
-      set({ error: formatTauriError(err) });
-      throw err;
-    }
+    const created = await createCustomMode(input);
+    set((state) => ({ modes: [...state.modes, created] }));
+    return created;
   },
 
   update: async (id, input) => {
-    try {
-      const updated = await updateCustomMode(id, input);
-      set((state) => ({
-        modes: state.modes.map((mode) => (mode.id === id ? updated : mode)),
-        error: null,
-      }));
-      return updated;
-    } catch (err: unknown) {
-      set({ error: formatTauriError(err) });
-      throw err;
-    }
+    const updated = await updateCustomMode(id, input);
+    set((state) => ({
+      modes: state.modes.map((mode) => (mode.id === id ? updated : mode)),
+    }));
+    return updated;
   },
 
   remove: async (id) => {
-    try {
-      await deleteCustomMode(id);
-      set((state) => ({
-        modes: state.modes.filter((mode) => mode.id !== id),
-        error: null,
-      }));
-      // Refresh settings so an active_mode reset to "dictation" shows immediately.
-      await useSettingsStore.getState().load();
-    } catch (err: unknown) {
-      set({ error: formatTauriError(err) });
-      throw err;
-    }
+    await deleteCustomMode(id);
+    set((state) => ({
+      modes: state.modes.filter((mode) => mode.id !== id),
+    }));
+    // Refresh settings so an active_mode reset to "dictation" shows immediately.
+    await useSettingsStore.getState().load();
   },
 
   reset: () => {

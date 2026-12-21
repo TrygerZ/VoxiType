@@ -123,7 +123,7 @@ function HistoryToolbar({
   onModeChange: (mode: string) => void;
   onPinnedChange: (pinned: boolean) => void;
 }) {
-  const modeOptions = [
+  const baseModeOptions = [
     { value: "", label: t("history.all_modes") },
     { value: "dictation", label: t("settings.modes.dictation") },
     { value: "message", label: t("settings.modes.message") },
@@ -134,6 +134,12 @@ function HistoryToolbar({
       label: mode.name,
     })),
   ];
+  const modeOptions =
+    modeFilter &&
+    parseCustomModeId(modeFilter) !== null &&
+    !baseModeOptions.some((opt) => opt.value === modeFilter)
+      ? [...baseModeOptions, { value: modeFilter, label: t("home.custom_modes_btn") }]
+      : baseModeOptions;
 
   const segmentBtn = (active: boolean) =>
     `h-7 px-2.5 rounded-[5px] text-xs font-medium inline-flex items-center justify-center transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-vx-accent-ember ${
