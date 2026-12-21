@@ -18,9 +18,9 @@ use super::misc::{
 };
 use super::runtime::{
     build_stt_config_for_language_with_auto_all, build_stt_for_kind, llm_configs_from_settings,
-    validate_stt_setup_for_kind, SettingsSnapshot,
+    resolve_llm_mode, validate_stt_setup_for_kind, SettingsSnapshot,
 };
-use crate::audio::file_decode::{too_long_error, AudioFile, ChunkSplitter};
+use crate::audio::file_decode::{too_long_error, AudioChunk, AudioFile, ChunkSplitter};
 use crate::audio::TARGET_SAMPLE_RATE;
 use crate::error::{AppError, Result};
 use crate::export::{self, ExportFormat};
@@ -33,7 +33,7 @@ use crate::AppStateInner;
 pub const MAX_FILE_DURATION_SECS: u64 = 60 * 60;
 /// Files per batch; the frontend queues them through `transcribe_file`.
 pub const MAX_BATCH_FILES: usize = 20;
-const PICKER_KIND_EXPORT_DIRECTORY: &str = "export_directory";
+pub(crate) const PICKER_KIND_EXPORT_DIRECTORY: &str = "export_directory";
 /// 10 minutes of 16-bit 16 kHz WAV is ~19 MB, under Groq's 25 MB upload cap.
 const CHUNK_SECS: usize = 600;
 const CUT_SEARCH_SECS: usize = 5;
@@ -100,6 +100,10 @@ pub struct FileTranscriptionRequest {
     pub language: String,
     /// `None` skips LLM formatting.
     pub llm_engine: Option<LlmEngineKind>,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub include_timestamps: bool,
     pub apply_dictionary: bool,
 }
 
@@ -109,6 +113,8 @@ pub struct FileTranscriptionResult {
     pub text: String,
     pub word_count: u32,
     pub duration_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub segments: Option<Vec<crate::stt::TranscriptSegment>>,
     /// Set when transcription stopped early; `text` holds the finished part.
     pub stt_issue: Option<StageIssue>,
     /// Set when some segments were left as raw text.
@@ -283,6 +289,14 @@ pub struct TranscriptExport {
     /// Audio file path; only its file name is used, to name the output.
     pub source_path: String,
     pub text: String,
+    #[serde(default)]
+    pub segments: Option<Vec<crate::stt::TranscriptSegment>>,
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default)]
+    pub include_timestamps: bool,
 }
 
 /// Writes one file per transcript into a folder chosen via
@@ -304,7 +318,7 @@ pub async fn export_transcripts<R: Runtime>(
     .map_err(|e| AppError::internal(format!("export_transcripts task failed: {e}")))?
 }
 
-fn export_transcripts_blocking(
+pub(crate) fn export_transcripts_blocking(
     state: &AppStateInner,
     directory: &str,
     format: ExportFormat,
@@ -318,6 +332,15 @@ fn export_transcripts_blocking(
     }
     for item in items {
         super::check_len("export item text", &item.text, super::MAX_TEXT_BLOB_LEN)?;
+        if let Some(segments) = &item.segments {
+            let seg_chars: usize = segments.iter().map(|s| s.text.chars().count()).sum();
+            if seg_chars > super::MAX_TEXT_BLOB_LEN {
+                return Err(AppError::invalid_input(format!(
+                    "Field 'export item segments' exceeds {} characters",
+                    super::MAX_TEXT_BLOB_LEN
+                )));
+            }
+        }
         super::check_len(
             "export item source path",
             &item.source_path,
@@ -328,8 +351,15 @@ fn export_transcripts_blocking(
     items
         .iter()
         .map(|item| {
-            export::write_transcript(dir, &item.source_path, format, &item.text)
-                .map(|p| canonical_to_clean_string(&p))
+            let rich = export::RichTranscript {
+                source_path: &item.source_path,
+                text: &item.text,
+                segments: item.segments.as_deref(),
+                duration_ms: item.duration_ms,
+                language: item.language.as_deref(),
+                include_timestamps: item.include_timestamps,
+            };
+            export::write_transcript_rich(dir, format, &rich).map(|p| canonical_to_clean_string(&p))
         })
         .collect()
 }
@@ -437,11 +467,17 @@ async fn run_job<R: Runtime>(
         .map(|kind| build_file_formatter(state, &settings, kind))
         .transpose()?;
     let hotwords_on_auto_all = settings.bool("hotwords_on_auto_all", false);
-    let stt_config = build_stt_config_for_language_with_auto_all(
+    let mut stt_config = build_stt_config_for_language_with_auto_all(
         &state.db,
         request.language.clone(),
         hotwords_on_auto_all,
     );
+    stt_config.include_timestamps = request.include_timestamps;
+    let mode = request
+        .mode
+        .as_deref()
+        .map(|m| resolve_llm_mode(&state.db, m).llm_mode)
+        .unwrap_or(crate::llm::LlmMode::Dictation);
     let report = |p| crate::events::emit_file_transcription_progress(app, p);
 
     let raw = transcribe_path(
@@ -463,14 +499,16 @@ async fn run_job<R: Runtime>(
                 .unwrap_or_default()
         }),
         formatter: formatter.clone(),
-        mode: crate::llm::LlmMode::Dictation,
+        mode,
     };
     let processed = file_job::post_process(&raw, &options, cancel, report).await;
+    let segments = (!processed.segments.is_empty()).then_some(processed.segments);
 
     let entry = history_entry(
         request,
         &raw,
         &processed.text,
+        segments.clone(),
         stt.name(),
         formatter.map(|f| f.name()),
     );
@@ -482,6 +520,7 @@ async fn run_job<R: Runtime>(
         word_count: entry.word_count as u32,
         text: processed.text,
         duration_ms: raw.duration_ms,
+        segments,
         stt_issue: raw.stt_issue,
         llm_issue: processed.llm_issue,
     })
@@ -510,7 +549,7 @@ async fn transcribe_path(
     let (tx, rx) = mpsc::channel(1);
     let decode = tokio::task::spawn_blocking(move || decode_into_chunks(file, tx));
     let transcript =
-        file_job::transcribe_chunks(rx, stt, config, cancel, total_chunks, report).await?;
+        file_job::transcribe_audio_chunks(rx, stt, config, cancel, total_chunks, report).await?;
     let decoded = decode
         .await
         .map_err(|e| AppError::internal(format!("Audio decode task failed: {e}")));
@@ -547,7 +586,7 @@ fn merge_decode_failure(
     Ok(transcript)
 }
 
-fn decode_into_chunks(file: AudioFile, tx: mpsc::Sender<Vec<f32>>) -> Result<()> {
+fn decode_into_chunks(file: AudioFile, tx: mpsc::Sender<AudioChunk>) -> Result<()> {
     let rate = TARGET_SAMPLE_RATE as usize;
     let mut splitter = ChunkSplitter::new(
         CHUNK_SECS * rate,
@@ -555,7 +594,7 @@ fn decode_into_chunks(file: AudioFile, tx: mpsc::Sender<Vec<f32>>) -> Result<()>
         CHUNK_EXTEND_SECS * rate,
     );
     let decoded = file.decode_16k_mono(MAX_FILE_DURATION_SECS, |samples| {
-        for chunk in splitter.push(samples) {
+        for chunk in splitter.push_with_offsets(samples) {
             tx.blocking_send(chunk).map_err(|_| consumer_gone())?;
         }
         Ok(())
@@ -565,7 +604,7 @@ fn decode_into_chunks(file: AudioFile, tx: mpsc::Sender<Vec<f32>>) -> Result<()>
         Err(e) if e.message == CONSUMER_GONE => return Ok(()),
         other => other?,
     }
-    if let Some(tail) = splitter.finish() {
+    if let Some(tail) = splitter.finish_with_offset() {
         let _ = tx.blocking_send(tail);
     }
     Ok(())
@@ -587,6 +626,7 @@ fn history_entry(
     request: &FileTranscriptionRequest,
     raw: &RawTranscript,
     text: &str,
+    segments: Option<Vec<crate::stt::TranscriptSegment>>,
     stt_name: &str,
     llm_name: Option<&str>,
 ) -> TranscriptionEntry {
@@ -606,7 +646,7 @@ fn history_entry(
         character_count: text.chars().count() as i64,
         is_pinned: false,
         app_context: file_name(&request.path),
-        segments: None,
+        segments,
     }
 }
 

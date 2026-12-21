@@ -360,7 +360,7 @@ pub(super) fn canonical_to_clean_string(path: &Path) -> String {
     }
 }
 
-pub(super) fn remember_picker_paths(state: &AppStateInner, kind: &str, canonical: Vec<PathBuf>) {
+pub(crate) fn remember_picker_paths(state: &AppStateInner, kind: &str, canonical: Vec<PathBuf>) {
     match state.last_picker_dirs.lock() {
         Ok(mut dirs) => {
             dirs.insert(kind.to_string(), canonical);

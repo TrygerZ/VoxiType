@@ -110,6 +110,11 @@ pub fn update_setting<R: Runtime>(
         return Err(AppError::internal(format!("Unknown setting key '{key}'")));
     }
     validate_setting_value(&key, &value)?;
+    if key == "active_mode" {
+        if let Some(mode_id) = value.as_str() {
+            validate_custom_mode_ref(&state.db, "Setting 'active_mode'", mode_id)?;
+        }
+    }
     let encoded = encode_setting_value(&key, &value, &state.master_key)?;
     SettingsManager::new(&state.db).set_raw(&key, &encoded)?;
     if key == "theme" {
@@ -409,6 +414,27 @@ pub(crate) fn validate_mode_id(field: &str, mode_id: &str) -> std::result::Resul
         return Err(AppError::invalid_input(format!(
             "{field} must not contain control characters"
         )));
+    }
+    Ok(())
+}
+
+/// Validate a mode id against syntax rules and verify that `custom:<id>`
+/// references an existing row in `custom_modes`.
+pub(crate) fn validate_custom_mode_ref(
+    db: &crate::storage::Database,
+    field: &str,
+    mode_id: &str,
+) -> std::result::Result<(), AppError> {
+    validate_mode_id(field, mode_id)?;
+    if let Some(custom_id) = crate::storage::parse_custom_mode_id(mode_id.trim()) {
+        let exists = crate::storage::CustomModeRepository::new(db)
+            .get(custom_id)?
+            .is_some();
+        if !exists {
+            return Err(AppError::invalid_input(format!(
+                "Custom mode not found: {custom_id}"
+            )));
+        }
     }
     Ok(())
 }

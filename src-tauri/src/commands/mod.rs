@@ -4,8 +4,9 @@
 //! builders and the core recording pipeline (used by both commands and
 //! the global hotkey callbacks).
 
+mod custom_modes;
 mod dictionary;
-mod file_transcription;
+pub(crate) mod file_transcription;
 mod history;
 pub(crate) mod misc;
 mod per_app;
@@ -16,6 +17,7 @@ pub(crate) mod settings;
 mod snippets;
 mod stats;
 
+pub use custom_modes::*;
 pub use dictionary::*;
 pub use file_transcription::*;
 pub use history::*;
