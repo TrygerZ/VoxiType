@@ -4,11 +4,26 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ModesTab } from "./ModesTab";
 import * as tauri from "../../lib/tauri";
+import { useCustomModesStore } from "../../stores/customModesStore";
 import { useSettingsStore } from "../../stores/settingsStore";
+import type { CustomMode } from "../../types/app";
+
+const SAMPLE_MODE: CustomMode = {
+  id: "cm-1",
+  name: "Meeting Notes",
+  prompt: "Extract decisions and action items.",
+  icon: "file-text",
+  default_language: "en",
+  sort_order: 0,
+  created_at: "2026-01-01T00:00:00Z",
+  updated_at: "2026-01-01T00:00:00Z",
+};
 
 describe("ModesTab", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    useCustomModesStore.getState().reset();
+    useCustomModesStore.setState({ loaded: true, loading: false, error: null });
     useSettingsStore.setState({
       settings: {
         language: "en",
@@ -112,5 +127,94 @@ describe("ModesTab", () => {
       name: "Target language",
     });
     expect(targetTrigger).toBeDisabled();
+  });
+
+  it("includes saved custom modes in Active Mode select and still omits file", () => {
+    useCustomModesStore.setState({
+      modes: [SAMPLE_MODE],
+      loaded: true,
+      loading: false,
+      error: null,
+    });
+
+    render(<ModesTab />);
+
+    const modeSelect = screen.getByRole("combobox", { name: "Active mode" });
+    expect(
+      within(modeSelect).getByRole("option", { name: "Meeting Notes" }),
+    ).toHaveValue("custom:cm-1");
+    expect(
+      within(modeSelect).queryByRole("option", { name: /^File$/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders empty state when no custom modes exist", () => {
+    render(<ModesTab />);
+
+    expect(screen.getByText("No custom modes yet")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "From Template" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "New Mode" }),
+    ).toBeInTheDocument();
+  });
+
+  it("opens prefilled editor from template without auto-saving (AC-5.1)", async () => {
+    const user = userEvent.setup();
+    render(<ModesTab />);
+
+    await user.click(screen.getByRole("button", { name: "From Template" }));
+    const menu = screen.getByRole("menu");
+    expect(within(menu).getAllByRole("menuitem")).toHaveLength(5);
+
+    await user.click(within(menu).getByRole("menuitem", { name: /Meeting Notes/i }));
+
+    expect(tauri.createCustomMode).not.toHaveBeenCalled();
+    const dialog = screen.getByRole("dialog", { name: "Create Custom Mode" });
+    expect(within(dialog).getByLabelText("Name")).toHaveValue("Meeting Notes");
+    expect(
+      within(dialog).getByLabelText("Formatting instructions (Prompt)"),
+    ).not.toHaveValue("");
+  });
+
+  it("sets active_mode to custom:<id> when clicking Use", async () => {
+    const user = userEvent.setup();
+    useCustomModesStore.setState({
+      modes: [SAMPLE_MODE],
+      loaded: true,
+      loading: false,
+      error: null,
+    });
+
+    render(<ModesTab />);
+
+    await user.click(screen.getByRole("button", { name: "Use" }));
+    expect(tauri.updateSetting).toHaveBeenCalledWith(
+      "active_mode",
+      "custom:cm-1",
+    );
+  });
+
+  it("requires 2-step confirmation before deleting a custom mode (AC-5.3)", async () => {
+    const user = userEvent.setup();
+    vi.mocked(tauri.deleteCustomMode).mockResolvedValueOnce(undefined);
+    useCustomModesStore.setState({
+      modes: [SAMPLE_MODE],
+      loaded: true,
+      loading: false,
+      error: null,
+    });
+
+    render(<ModesTab />);
+
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    expect(tauri.deleteCustomMode).not.toHaveBeenCalled();
+    expect(
+      screen.getByText("If active or used in app rules, it will reset to Dictation."),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Confirm Delete" }));
+    expect(tauri.deleteCustomMode).toHaveBeenCalledWith("cm-1");
   });
 });

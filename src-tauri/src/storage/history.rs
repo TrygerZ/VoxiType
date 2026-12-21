@@ -34,6 +34,8 @@ pub struct TranscriptionEntry {
     pub is_pinned: bool,
     #[serde(default)]
     pub app_context: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segments: Option<Vec<crate::stt::TranscriptSegment>>,
 }
 
 fn default_lang() -> String {
@@ -71,13 +73,14 @@ impl<'a> HistoryRepository<'a> {
     }
 
     pub fn insert(&self, e: &TranscriptionEntry) -> Result<()> {
+        let segments_json = serialize_segments(e.segments.as_deref())?;
         self.db.with_conn(|c| {
             c.execute(
                 "INSERT INTO transcriptions
                  (id, text_raw, text_formatted, source_lang, target_lang, mode,
                   stt_engine, stt_confidence, llm_engine, duration_ms,
-                  word_count, character_count, is_pinned, app_context)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+                  word_count, character_count, is_pinned, app_context, segments_json)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
                 rusqlite::params![
                     e.id,
                     e.text_raw,
@@ -93,6 +96,7 @@ impl<'a> HistoryRepository<'a> {
                     e.character_count,
                     e.is_pinned as i32,
                     e.app_context,
+                    segments_json,
                 ],
             )?;
             Ok(())
@@ -159,12 +163,10 @@ impl<'a> HistoryRepository<'a> {
 
     pub fn get(&self, id: &str) -> Result<Option<TranscriptionEntry>> {
         self.db.with_conn(|c| {
-            let mut stmt = c.prepare(
-                "SELECT id, created_at, text_raw, text_formatted, source_lang, target_lang,
-                        mode, stt_engine, stt_confidence, llm_engine, duration_ms,
-                        word_count, character_count, is_pinned, app_context
-                 FROM transcriptions WHERE id = ?1",
-            )?;
+            let sql = format!(
+                "SELECT {SELECT_TRANSCRIPTIONS_COLUMNS} FROM transcriptions t WHERE t.id = ?1"
+            );
+            let mut stmt = c.prepare(&sql)?;
             let mut rows = stmt.query_map([id], row_to_entry)?;
             match rows.next() {
                 Some(r) => Ok(Some(r?)),
@@ -250,7 +252,7 @@ fn sanitize_fts5(query: &str) -> String {
 const SELECT_TRANSCRIPTIONS_COLUMNS: &str =
     "t.id, t.created_at, t.text_raw, t.text_formatted, t.source_lang, t.target_lang, \
      t.mode, t.stt_engine, t.stt_confidence, t.llm_engine, t.duration_ms, \
-     t.word_count, t.character_count, t.is_pinned, t.app_context";
+     t.word_count, t.character_count, t.is_pinned, t.app_context, t.segments_json";
 
 fn append_filter_clauses(sql: &mut String, filter: &HistoryFilter) {
     if filter.mode.is_some() {
@@ -292,9 +294,39 @@ fn query_with_filter(
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
 }
 
+fn serialize_segments(
+    segments: Option<&[crate::stt::TranscriptSegment]>,
+) -> Result<Option<String>> {
+    match segments {
+        Some(segs) if !segs.is_empty() => Ok(Some(serde_json::to_string(segs)?)),
+        _ => Ok(None),
+    }
+}
+
+fn deserialize_segments(
+    raw: Option<String>,
+    entry_id: &str,
+) -> Option<Vec<crate::stt::TranscriptSegment>> {
+    let json = raw?;
+    if json.trim().is_empty() {
+        return None;
+    }
+    match serde_json::from_str::<Vec<crate::stt::TranscriptSegment>>(&json) {
+        Ok(segs) if !segs.is_empty() => Some(segs),
+        Ok(_) => None,
+        Err(err) => {
+            tracing::warn!("Ignoring invalid segments_json for transcription {entry_id}: {err}");
+            None
+        }
+    }
+}
+
 fn row_to_entry(r: &rusqlite::Row) -> rusqlite::Result<TranscriptionEntry> {
+    let id: String = r.get(0)?;
+    let segments_raw: Option<String> = r.get(15)?;
+    let segments = deserialize_segments(segments_raw, &id);
     Ok(TranscriptionEntry {
-        id: r.get(0)?,
+        id,
         created_at: r.get(1)?,
         text_raw: r.get(2)?,
         text_formatted: r.get(3)?,
@@ -309,6 +341,7 @@ fn row_to_entry(r: &rusqlite::Row) -> rusqlite::Result<TranscriptionEntry> {
         character_count: r.get(12)?,
         is_pinned: r.get::<_, i32>(13)? != 0,
         app_context: r.get(14)?,
+        segments,
     })
 }
 
@@ -333,6 +366,7 @@ mod tests {
             character_count: text.len() as i64,
             is_pinned: false,
             app_context: None,
+            segments: None,
         }
     }
 

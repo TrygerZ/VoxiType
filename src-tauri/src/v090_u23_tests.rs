@@ -153,6 +153,7 @@ async fn elevenlabs_sends_xi_api_key_multipart_keyterms_and_makes_single_request
         initial_prompt: None,
         hotwords: vec!["VoxiType".to_string(), "Tauri".to_string()],
         temperature: 0.0,
+        include_timestamps: false,
     };
     let result = engine.transcribe(&[0.0; 16_000], &cfg).await.unwrap();
     handle.join().unwrap();
@@ -202,6 +203,7 @@ async fn deepgram_nova3_uses_keyterm_and_nova2_uses_keywords_weight_with_single_
         initial_prompt: None,
         hotwords: vec!["VoxiType".to_string(), "Rust".to_string()],
         temperature: 0.0,
+        include_timestamps: false,
     };
     let res3 = dg3.transcribe(&[0.0; 16_000], &cfg).await.unwrap();
     h3.join().unwrap();
@@ -239,6 +241,7 @@ async fn deepgram_nova3_uses_keyterm_and_nova2_uses_keywords_weight_with_single_
         initial_prompt: None,
         hotwords: vec!["VoxiType".to_string()],
         temperature: 0.0,
+        include_timestamps: false,
     };
     let _ = dg2.transcribe(&[0.0; 16_000], &cfg_en).await.unwrap();
     h2.join().unwrap();

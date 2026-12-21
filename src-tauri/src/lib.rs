@@ -26,6 +26,16 @@ pub mod updater;
 pub mod util;
 
 #[cfg(test)]
+mod v0100_u31_tests;
+#[cfg(test)]
+mod v0100_u32_tests;
+#[cfg(test)]
+mod v0100_u33_tests;
+#[cfg(test)]
+mod v0100_u34_tests;
+#[cfg(test)]
+mod v0100_u35_tests;
+#[cfg(test)]
 mod v090_u21_tests;
 #[cfg(test)]
 mod v090_u22_tests;
@@ -480,6 +490,11 @@ pub fn run() {
             commands::get_per_app_modes,
             commands::set_per_app_mode,
             commands::delete_per_app_mode,
+            commands::get_custom_modes,
+            commands::create_custom_mode,
+            commands::update_custom_mode,
+            commands::delete_custom_mode,
+            commands::test_custom_mode_prompt,
             commands::get_active_app,
             commands::list_running_apps,
             commands::set_hotkey,

@@ -8,6 +8,32 @@ export interface DeviceInfo {
   is_default: boolean;
 }
 
+export interface TranscriptSegment {
+  start_ms: number;
+  end_ms: number;
+  text: string;
+  raw_text?: string | null;
+  speaker?: string | null;
+}
+
+export interface CustomMode {
+  id: string;
+  name: string;
+  prompt: string;
+  icon: string;
+  default_language?: string | null;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CustomModeInput {
+  name: string;
+  prompt: string;
+  icon: string;
+  default_language?: string | null;
+}
+
 export interface TranscriptionEntry {
   id: string;
   created_at: string;
@@ -24,6 +50,7 @@ export interface TranscriptionEntry {
   character_count: number;
   is_pinned: boolean;
   app_context?: string | null;
+  segments?: TranscriptSegment[] | null;
 }
 
 export interface HistoryFilter {
@@ -109,6 +136,8 @@ export interface FileTranscriptionRequest {
   language: SttLanguageId;
   /** null skips LLM formatting. */
   llm_engine: LlmEngineId | null;
+  mode?: string | null;
+  include_timestamps?: boolean;
   apply_dictionary: boolean;
 }
 
@@ -125,16 +154,28 @@ export interface FileTranscriptionResult {
   text: string;
   word_count: number;
   duration_ms: number;
+  segments?: TranscriptSegment[] | null;
   stt_issue: StageIssue | null;
   llm_issue: StageIssue | null;
 }
 
-export type TranscriptExportFormat = "txt" | "docx" | "pdf";
+export type TranscriptExportFormat =
+  | "txt"
+  | "docx"
+  | "pdf"
+  | "srt"
+  | "vtt"
+  | "md"
+  | "json";
 
 export interface TranscriptExportItem {
   /** Audio file path; the export is named after its file name. */
   source_path: string;
   text: string;
+  segments?: TranscriptSegment[] | null;
+  duration_ms?: number | null;
+  language?: string | null;
+  include_timestamps?: boolean;
 }
 
 export interface PerAppMode {

@@ -4,6 +4,7 @@ import * as tauri from "../lib/tauri";
 import {
   normalizeFileLanguage,
   normalizeFileLlmEngine,
+  normalizeFileMode,
   normalizeSttEngine,
   resolveEnabledLlmEngine,
   useFileTranscriptionStore,
@@ -14,6 +15,8 @@ const OPTIONS = {
   stt_engine: "groq",
   language: "auto",
   llm_engine: null,
+  mode: "dictation",
+  include_timestamps: false,
   apply_dictionary: true,
 } as const;
 
@@ -51,6 +54,7 @@ describe("fileTranscriptionStore", () => {
       status: "idle",
       cancelled: false,
       exportFormat: "txt",
+      exportIncludeTimestamps: false,
       exporting: false,
     });
   });
@@ -242,7 +246,14 @@ describe("fileTranscriptionStore", () => {
     const written = await useFileTranscriptionStore.getState().exportFiles([FIRST, SECOND]);
 
     expect(tauri.exportTranscripts).toHaveBeenCalledWith("D:\\out", "pdf", [
-      { source_path: FIRST, text: "satu" },
+      {
+        source_path: FIRST,
+        text: "satu",
+        segments: null,
+        duration_ms: 900,
+        language: "auto",
+        include_timestamps: false,
+      },
     ]);
     expect(written).toEqual(["D:\\out\\meeting.pdf"]);
     expect(useFileTranscriptionStore.getState().exporting).toBe(false);
@@ -304,6 +315,8 @@ describe("fileTranscriptionStore", () => {
       stt_engine: "elevenlabs",
       language: "ja",
       llm_engine: "openai_compatible",
+      mode: "dictation",
+      include_timestamps: false,
       apply_dictionary: true,
     });
 
@@ -314,7 +327,98 @@ describe("fileTranscriptionStore", () => {
       stt_engine: "elevenlabs",
       language: "ja",
       llm_engine: "openai_compatible",
+      mode: "dictation",
+      include_timestamps: false,
       apply_dictionary: true,
     });
+  });
+
+  it("normalizes file mode and forwards mode and include_timestamps to transcribeFile", async () => {
+    expect(normalizeFileMode("dictation")).toBe("dictation");
+    expect(normalizeFileMode("message")).toBe("message");
+    expect(normalizeFileMode("email")).toBe("email");
+    expect(normalizeFileMode("  custom:meeting-1  ")).toBe("custom:meeting-1");
+    expect(normalizeFileMode("custom:   abc ")).toBe("custom:abc");
+    expect(normalizeFileMode("custom:   ")).toBe("dictation");
+    expect(normalizeFileMode("custom:")).toBe("dictation");
+    expect(normalizeFileMode("file")).toBe("dictation");
+    expect(normalizeFileMode("")).toBe("dictation");
+    expect(normalizeFileMode(null)).toBe("dictation");
+    expect(normalizeFileMode(undefined)).toBe("dictation");
+
+    useFileTranscriptionStore.setState({ items: [queued(FIRST)] });
+    useFileTranscriptionStore.getState().setOptions({
+      mode: "custom:notes-42",
+      include_timestamps: true,
+    });
+
+    expect(useFileTranscriptionStore.getState().options).toMatchObject({
+      mode: "custom:notes-42",
+      include_timestamps: true,
+    });
+
+    vi.mocked(tauri.transcribeFile).mockResolvedValueOnce(result("ringkasan"));
+    await useFileTranscriptionStore.getState().start();
+
+    expect(tauri.transcribeFile).toHaveBeenCalledWith({
+      path: FIRST,
+      stt_engine: "groq",
+      language: "auto",
+      llm_engine: null,
+      mode: "custom:notes-42",
+      include_timestamps: true,
+      apply_dictionary: true,
+    });
+  });
+
+  it("forwards full TranscriptExportItem payload and exportIncludeTimestamps across all 7 formats", async () => {
+    const segments = [
+      { start_ms: 0, end_ms: 2500, text: "Hello world." },
+      { start_ms: 2500, end_ms: 5000, text: "Second line." },
+    ];
+    const formats = ["txt", "docx", "pdf", "md", "srt", "vtt", "json"] as const;
+
+    useFileTranscriptionStore.setState({
+      items: [
+        {
+          ...queued(FIRST),
+          status: "done",
+          result: {
+            ...result("Hello world. Second line."),
+            duration_ms: 5000,
+            segments,
+          },
+        },
+      ],
+      options: {
+        ...OPTIONS,
+        language: "en",
+      },
+    });
+    useFileTranscriptionStore.getState().setExportIncludeTimestamps(true);
+
+    for (const fmt of formats) {
+      useFileTranscriptionStore.getState().setExportFormat(fmt);
+      vi.mocked(tauri.pickExportDirectory).mockResolvedValueOnce("D:\\exports");
+      vi.mocked(tauri.exportTranscripts).mockResolvedValueOnce([
+        `D:\\exports\\meeting.${fmt}`,
+      ]);
+
+      const written = await useFileTranscriptionStore
+        .getState()
+        .exportFiles([FIRST]);
+
+      expect(written).toEqual([`D:\\exports\\meeting.${fmt}`]);
+      expect(tauri.exportTranscripts).toHaveBeenLastCalledWith("D:\\exports", fmt, [
+        {
+          source_path: FIRST,
+          text: "Hello world. Second line.",
+          segments,
+          duration_ms: 5000,
+          language: "en",
+          include_timestamps: true,
+        },
+      ]);
+    }
   });
 });

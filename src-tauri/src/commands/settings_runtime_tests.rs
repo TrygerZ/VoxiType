@@ -270,6 +270,7 @@ fn build_dictation_history_entry_preserves_app_context() {
             confidence: Some(0.95),
             language: "en".to_string(),
             duration_ms: 1200,
+            segments: Vec::new(),
         },
         formatted_text: "Hello, world.".to_string(),
         llm_engine: "groq_llm".to_string(),

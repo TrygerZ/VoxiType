@@ -3,8 +3,8 @@
 use async_trait::async_trait;
 use serde::Deserialize;
 
-use super::groq_stt::{encode_wav_16k_mono, normalize_language};
-use super::types::{DeepgramSttConfig, SttConfig, TranscriptionResult};
+use super::groq_stt::{build_segment, encode_wav_16k_mono, normalize_language};
+use super::types::{DeepgramSttConfig, SttConfig, TranscriptSegment, TranscriptionResult};
 use super::{
     clean_hotwords, duration_ms_from_secs, explicit_language, non_empty_or, read_stt_response,
     SttEngine, CLOUD_STT_MAX_RETRIES, CLOUD_STT_RETRY_BASE_DELAY, CLOUD_STT_UPLOAD_TIMEOUT,
@@ -43,6 +43,47 @@ struct DeepgramMetadata {
 struct DeepgramResults {
     #[serde(default)]
     channels: Vec<DeepgramChannel>,
+    #[serde(default)]
+    utterances: Vec<DeepgramUtterance>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DeepgramUtterance {
+    #[serde(default)]
+    start: Option<f64>,
+    #[serde(default)]
+    end: Option<f64>,
+    #[serde(default)]
+    transcript: String,
+    #[serde(default)]
+    speaker: Option<serde_json::Value>,
+}
+
+fn format_deepgram_speaker(value: Option<&serde_json::Value>) -> Option<String> {
+    match value {
+        Some(serde_json::Value::Number(n)) => n
+            .as_u64()
+            .map(|idx| format!("Speaker {}", idx.saturating_add(1))),
+        Some(serde_json::Value::String(s)) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
+        _ => None,
+    }
+}
+
+fn parse_utterances(utterances: &[DeepgramUtterance]) -> Vec<TranscriptSegment> {
+    utterances
+        .iter()
+        .filter_map(|u| {
+            build_segment(
+                u.start,
+                u.end,
+                &u.transcript,
+                format_deepgram_speaker(u.speaker.as_ref()),
+            )
+        })
+        .collect()
 }
 
 #[derive(Debug, Deserialize)]
@@ -106,6 +147,9 @@ impl DeepgramSttEngine {
             pairs.append_pair("model", model);
             pairs.append_pair("smart_format", "true");
             pairs.append_pair("punctuate", "true");
+            if config.include_timestamps {
+                pairs.append_pair("utterances", "true");
+            }
             match explicit_language(&config.language) {
                 Some(lang) => {
                     pairs.append_pair("language", lang);
@@ -175,12 +219,18 @@ impl DeepgramSttEngine {
         let lang_raw = Self::extract_language(channel, alt, config);
         let duration_ms =
             duration_ms_from_secs(parsed.metadata.and_then(|m| m.duration), sample_count);
+        let segments = parsed
+            .results
+            .as_ref()
+            .map(|r| parse_utterances(&r.utterances))
+            .unwrap_or_default();
 
         Ok(TranscriptionResult {
             text,
             confidence,
             language: normalize_language(lang_raw),
             duration_ms,
+            segments,
         })
     }
 }

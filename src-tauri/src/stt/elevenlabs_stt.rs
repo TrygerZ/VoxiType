@@ -3,8 +3,8 @@
 use async_trait::async_trait;
 use serde::Deserialize;
 
-use super::groq_stt::{encode_wav_16k_mono, normalize_language};
-use super::types::{ElevenLabsSttConfig, SttConfig, TranscriptionResult};
+use super::groq_stt::{encode_wav_16k_mono, normalize_language, secs_to_ms};
+use super::types::{ElevenLabsSttConfig, SttConfig, TranscriptSegment, TranscriptionResult};
 use super::{
     clean_hotwords, duration_ms_from_samples, explicit_language, non_empty_or, read_stt_response,
     wav_multipart_part, SttEngine, CLOUD_STT_MAX_RETRIES, CLOUD_STT_RETRY_BASE_DELAY,
@@ -18,11 +18,27 @@ use crate::util::{
 pub const DEFAULT_ELEVENLABS_BASE_URL: &str = "https://api.elevenlabs.io";
 const DEFAULT_ELEVENLABS_MODEL: &str = "scribe_v2";
 const ELEVENLABS_API_KEY_HEADER: &str = "xi-api-key";
+const SEGMENT_PAUSE_GAP_MS: u64 = 1200;
+const MAX_SEGMENT_WORDS: usize = 25;
 
 pub struct ElevenLabsSttEngine {
     client: reqwest::Client,
     config: ElevenLabsSttConfig,
     base_url: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ElevenLabsWord {
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    start: Option<f64>,
+    #[serde(default)]
+    end: Option<f64>,
+    #[serde(default, rename = "type")]
+    word_type: Option<String>,
+    #[serde(default)]
+    speaker_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -32,6 +48,108 @@ struct ElevenLabsResponse {
     language_code: Option<String>,
     #[serde(default)]
     language_probability: Option<f32>,
+    #[serde(default)]
+    words: Vec<ElevenLabsWord>,
+}
+
+struct SegmentAccumulator {
+    start_ms: u64,
+    end_ms: u64,
+    words: Vec<String>,
+    speaker: Option<String>,
+}
+
+impl SegmentAccumulator {
+    fn from_word(start_ms: u64, end_ms: u64, text: String, speaker: Option<String>) -> Self {
+        Self {
+            start_ms,
+            end_ms: end_ms.max(start_ms),
+            words: vec![text],
+            speaker,
+        }
+    }
+
+    fn push(&mut self, end_ms: u64, text: String) {
+        self.end_ms = self.end_ms.max(end_ms);
+        self.words.push(text);
+    }
+
+    fn into_segment(self) -> TranscriptSegment {
+        TranscriptSegment {
+            start_ms: self.start_ms,
+            end_ms: self.end_ms.max(self.start_ms),
+            text: self.words.join(" "),
+            raw_text: None,
+            speaker: self.speaker,
+        }
+    }
+}
+
+fn should_skip_word(word: &ElevenLabsWord) -> bool {
+    matches!(word.word_type.as_deref(), Some("audio_event" | "spacing"))
+        || word.text.trim().is_empty()
+}
+
+fn normalize_speaker(speaker_id: Option<&str>) -> Option<String> {
+    speaker_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn flush_segment(current: &mut Option<SegmentAccumulator>, out: &mut Vec<TranscriptSegment>) {
+    if let Some(finished) = current.take() {
+        out.push(finished.into_segment());
+    }
+}
+
+fn push_grouped_word(
+    word: &ElevenLabsWord,
+    current: &mut Option<SegmentAccumulator>,
+    segments: &mut Vec<TranscriptSegment>,
+) {
+    if should_skip_word(word) {
+        return;
+    }
+    let (Some(start_ms), Some(end_ms)) = (secs_to_ms(word.start), secs_to_ms(word.end)) else {
+        return;
+    };
+    let end_ms = end_ms.max(start_ms);
+    let token = word.text.trim().to_string();
+    let speaker = normalize_speaker(word.speaker_id.as_deref());
+
+    let split_before = current.as_ref().is_some_and(|acc| {
+        start_ms.saturating_sub(acc.end_ms) >= SEGMENT_PAUSE_GAP_MS || acc.speaker != speaker
+    });
+    if split_before {
+        flush_segment(current, segments);
+    }
+
+    let ends_sentence = token.ends_with(['.', '?', '!']);
+    let acc = match current.as_mut() {
+        Some(existing) => {
+            existing.push(end_ms, token);
+            existing
+        }
+        None => current.insert(SegmentAccumulator::from_word(
+            start_ms, end_ms, token, speaker,
+        )),
+    };
+
+    if ends_sentence || acc.words.len() >= MAX_SEGMENT_WORDS {
+        flush_segment(current, segments);
+    }
+}
+
+fn group_words_into_segments(words: &[ElevenLabsWord]) -> Vec<TranscriptSegment> {
+    let mut segments = Vec::new();
+    let mut current: Option<SegmentAccumulator> = None;
+
+    for word in words {
+        push_grouped_word(word, &mut current, &mut segments);
+    }
+    flush_segment(&mut current, &mut segments);
+    segments
 }
 
 impl ElevenLabsSttEngine {
@@ -68,10 +186,15 @@ impl ElevenLabsSttEngine {
 
     fn build_form(&self, wav: Vec<u8>, config: &SttConfig) -> Result<reqwest::multipart::Form> {
         let model_id = non_empty_or(&self.config.model, DEFAULT_ELEVENLABS_MODEL);
+        let granularity = if config.include_timestamps {
+            "word"
+        } else {
+            "none"
+        };
         let mut form = reqwest::multipart::Form::new()
             .part("file", wav_multipart_part(wav)?)
             .text("model_id", model_id.to_string())
-            .text("timestamps_granularity", "none")
+            .text("timestamps_granularity", granularity)
             .text("tag_audio_events", "false");
 
         if let Some(lang) = explicit_language(&config.language) {
@@ -114,6 +237,7 @@ impl ElevenLabsSttEngine {
             confidence: parsed.language_probability.map(|p| p.clamp(0.0, 1.0)),
             language: normalize_language(lang_raw),
             duration_ms: duration_ms_from_samples(sample_count),
+            segments: group_words_into_segments(&parsed.words),
         })
     }
 }

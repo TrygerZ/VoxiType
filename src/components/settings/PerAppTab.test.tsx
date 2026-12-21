@@ -3,11 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { PerAppTab } from "./PerAppTab";
 import * as tauri from "../../lib/tauri";
+import { useCustomModesStore } from "../../stores/customModesStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 
 describe("PerAppTab", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    useCustomModesStore.getState().reset();
+    vi.mocked(tauri.getCustomModes).mockResolvedValue([]);
     vi.mocked(tauri.getPerAppModes).mockResolvedValue([
       {
         id: 1,
@@ -70,5 +73,73 @@ describe("PerAppTab", () => {
         mode_id: "email",
       });
     });
+  });
+
+  it("exposes saved custom modes in Add Rule and per-row selects and persists custom:<id>", async () => {
+    const customModes = [
+      {
+        id: "mode-abc",
+        name: "Meeting Notes",
+        prompt: "Format into meeting notes",
+        icon: "file-text",
+        default_language: null,
+        sort_order: 0,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+    vi.mocked(tauri.getCustomModes).mockResolvedValue(customModes);
+
+    render(<PerAppTab />);
+
+    const addSelect = await screen.findByRole("combobox", { name: "Mode to apply" });
+    await waitFor(() => {
+      expect(screen.getAllByRole("option", { name: "Meeting Notes" })).toHaveLength(2);
+    });
+
+    const procInput = screen.getByLabelText("Process name (e.g. code, chrome, slack)");
+    fireEvent.change(procInput, { target: { value: "notion.exe" } });
+    fireEvent.change(addSelect, { target: { value: "custom:mode-abc" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add Rule" }));
+
+    await waitFor(() => {
+      expect(tauri.setPerAppMode).toHaveBeenCalledWith({
+        id: 0,
+        app_process_name: "notion.exe",
+        app_display_name: "notion.exe",
+        mode_id: "custom:mode-abc",
+      });
+    });
+
+    const rowSelect = screen.getByRole("combobox", { name: "Mode for slack.exe" });
+    fireEvent.change(rowSelect, { target: { value: "custom:mode-abc" } });
+
+    await waitFor(() => {
+      expect(tauri.setPerAppMode).toHaveBeenCalledWith({
+        id: 1,
+        app_process_name: "slack.exe",
+        app_display_name: "Slack",
+        mode_id: "custom:mode-abc",
+      });
+    });
+  });
+
+  it("preserves a safe fallback option when an existing rule references a missing custom mode", async () => {
+    vi.mocked(tauri.getPerAppModes).mockResolvedValue([
+      {
+        id: 2,
+        app_process_name: "zoom.exe",
+        app_display_name: "Zoom",
+        mode_id: "custom:removed-id",
+      },
+    ]);
+
+    render(<PerAppTab />);
+
+    const rowSelect = await screen.findByRole("combobox", {
+      name: "Mode for zoom.exe",
+    });
+    expect(rowSelect).toHaveValue("custom:removed-id");
+    expect(screen.getByRole("option", { name: "Custom" })).toBeInTheDocument();
   });
 });

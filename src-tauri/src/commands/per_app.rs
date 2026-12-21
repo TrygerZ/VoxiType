@@ -34,6 +34,7 @@ pub fn set_per_app_mode(
     mapping: crate::storage::PerAppMode,
 ) -> std::result::Result<(), AppError> {
     validate_per_app_mode(&mapping)?;
+    super::settings::validate_custom_mode_ref(&state.db, "per-app mode id", &mapping.mode_id)?;
     PerAppModeRepository::new(&state.db).upsert(&mapping)
 }
 

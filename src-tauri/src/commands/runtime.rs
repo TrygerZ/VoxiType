@@ -712,6 +712,62 @@ pub fn build_stt_config_for_language_with_auto_all(
         initial_prompt,
         hotwords,
         temperature: 0.0,
+        include_timestamps: false,
+    }
+}
+
+/// Resolved formatting mode pairing its stored identifier with its executable
+/// LLM mode and optional language override.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedMode {
+    pub id: String,
+    pub llm_mode: LlmMode,
+    pub default_language: Option<String>,
+}
+
+fn dictation_resolved_mode() -> ResolvedMode {
+    ResolvedMode {
+        id: "dictation".to_string(),
+        llm_mode: LlmMode::Dictation,
+        default_language: None,
+    }
+}
+
+pub fn resolve_llm_mode(db: &Database, mode_id: &str) -> ResolvedMode {
+    let trimmed = mode_id.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "dictation" | "file" => return dictation_resolved_mode(),
+        "message" => {
+            return ResolvedMode {
+                id: "message".to_string(),
+                llm_mode: LlmMode::Message,
+                default_language: None,
+            };
+        }
+        "email" => {
+            return ResolvedMode {
+                id: "email".to_string(),
+                llm_mode: LlmMode::Email,
+                default_language: None,
+            };
+        }
+        _ => {}
+    }
+    if let Some(custom_id) = crate::storage::parse_custom_mode_id(trimmed) {
+        if let Ok(Some(mode)) = crate::storage::CustomModeRepository::new(db).get(custom_id) {
+            return ResolvedMode {
+                id: crate::storage::format_custom_mode_id(&mode.id),
+                llm_mode: LlmMode::Custom(mode.prompt),
+                default_language: mode.default_language,
+            };
+        }
+        tracing::warn!("Custom mode '{custom_id}' not found; falling back to dictation");
+        return dictation_resolved_mode();
+    }
+    ResolvedMode {
+        id: trimmed.to_string(),
+        llm_mode: LlmMode::Custom(trimmed.to_string()),
+        default_language: None,
     }
 }
 
@@ -720,12 +776,20 @@ pub fn active_mode(db: &Database, active_app: Option<&str>) -> LlmMode {
     active_mode_from_settings(db, &settings, active_app)
 }
 
-fn resolve_dictation_mode(mode_id: &str) -> LlmMode {
-    if mode_id.trim().eq_ignore_ascii_case("file") {
-        LlmMode::Dictation
-    } else {
-        LlmMode::from_id(mode_id)
+pub fn resolve_active_mode_from_settings(
+    db: &Database,
+    settings: &SettingsSnapshot,
+    active_app: Option<&str>,
+) -> ResolvedMode {
+    if settings.bool("per_app_mode", false) {
+        if let Some(proc) = active_app {
+            if let Ok(Some(mode_id)) = crate::storage::PerAppModeRepository::new(db).mode_for(proc)
+            {
+                return resolve_llm_mode(db, &mode_id);
+            }
+        }
     }
+    resolve_llm_mode(db, &settings.string("active_mode", "dictation"))
 }
 
 pub fn active_mode_from_settings(
@@ -733,16 +797,7 @@ pub fn active_mode_from_settings(
     settings: &SettingsSnapshot,
     active_app: Option<&str>,
 ) -> LlmMode {
-    let per_app_on = settings.bool("per_app_mode", false);
-    if per_app_on {
-        if let Some(proc) = active_app {
-            if let Ok(Some(mode_id)) = crate::storage::PerAppModeRepository::new(db).mode_for(proc)
-            {
-                return resolve_dictation_mode(&mode_id);
-            }
-        }
-    }
-    resolve_dictation_mode(&settings.string("active_mode", "dictation"))
+    resolve_active_mode_from_settings(db, settings, active_app).llm_mode
 }
 
 pub fn sound_cues_enabled(db: &Database) -> bool {
@@ -802,6 +857,8 @@ pub(crate) fn build_dictation_history_entry(
         character_count,
         is_pinned: false,
         app_context: active_app,
+        segments: (!out.transcription.segments.is_empty())
+            .then(|| out.transcription.segments.clone()),
     }
 }
 
@@ -870,9 +927,22 @@ pub async fn process_audio<R: Runtime>(
         Ok(e) => e,
         Err(e) => return fail_session(&app, &state.pipeline, session_generation, &e),
     };
-    let stt_config = build_stt_config_from_settings(&state.db, &settings);
-
     let active_app = state.pipeline.active_app();
+    let resolved_mode =
+        resolve_active_mode_from_settings(&state.db, &settings, active_app.as_deref());
+    let stt_config = match resolved_mode
+        .default_language
+        .as_deref()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.eq_ignore_ascii_case("auto"))
+    {
+        Some(lang) => build_stt_config_for_language_with_auto_all(
+            &state.db,
+            lang.to_string(),
+            settings.bool("hotwords_on_auto_all", false),
+        ),
+        None => build_stt_config_from_settings(&state.db, &settings),
+    };
 
     // Command mode: transcribe first so we can intercept editing commands.
     let command_mode = settings.bool("command_mode", false);
@@ -929,7 +999,7 @@ pub async fn process_audio<R: Runtime>(
         Ok(l) => l,
         Err(e) => return fail_session(&app, &state.pipeline, session_generation, &e),
     };
-    let mode = active_mode_from_settings(&state.db, &settings, active_app.as_deref());
+    let mode = resolved_mode.llm_mode;
     let replacements = DictionaryRepository::new(&state.db)
         .get_replacements()
         .unwrap_or_default();
@@ -953,7 +1023,7 @@ pub async fn process_audio<R: Runtime>(
     };
 
     let stt_name = stt.name().to_string();
-    let mode_id = mode.id();
+    let mode_id = resolved_mode.id;
 
     // Re-check the target window at paste time, after the multi-second
     // STT/LLM delay. The two match arms are exclusive, so each may move the

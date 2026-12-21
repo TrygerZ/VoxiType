@@ -6,6 +6,7 @@ import { HomeView } from "./HomeView";
 import * as tauri from "../../lib/tauri";
 import { setNavigator } from "../../lib/navigate";
 import { useAppStore } from "../../stores/appStore";
+import { useCustomModesStore } from "../../stores/customModesStore";
 import { useDictionaryStore } from "../../stores/dictionaryStore";
 import { useHistoryStore } from "../../stores/historyStore";
 import { useSettingsStore } from "../../stores/settingsStore";
@@ -36,6 +37,8 @@ describe("HomeView recording actions", () => {
     });
     useDictionaryStore.setState({ entries: [], loading: false, error: null });
     useSnippetStore.setState({ snippets: [], loading: false, error: null });
+    useCustomModesStore.getState().reset();
+    vi.mocked(tauri.getCustomModes).mockResolvedValue([]);
     useStatsStore.setState({
       totals: { total_words: 0, total_duration_ms: 0, total_sessions: 0 },
       loaded: false,
@@ -170,6 +173,8 @@ describe("HomeView v2 redesign & navigation", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     setNavigator(null);
+    useCustomModesStore.getState().reset();
+    vi.mocked(tauri.getCustomModes).mockResolvedValue([]);
     useToastStore.setState({ toasts: [] });
     useAppStore.setState({
       state: "idle",
@@ -458,5 +463,174 @@ describe("HomeView v2 redesign & navigation", () => {
     expect(dictationBtn).toHaveAttribute("aria-pressed", "true");
     expect(screen.queryByRole("button", { name: /File Transcription/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^File$/i })).not.toBeInTheDocument();
+  });
+
+  it("hides the Custom dropdown button when no custom modes exist", () => {
+    render(<HomeView />);
+
+    expect(screen.queryByRole("button", { name: /^Custom$/i })).not.toBeInTheDocument();
+  });
+
+  it("renders compact Custom dropdown beside 3-col rail, lists modes, and navigates to Manage Modes", async () => {
+    const navSpy = vi.fn();
+    setNavigator(navSpy);
+    const customModes = [
+      {
+        id: "mode-1",
+        name: "Meeting Notes",
+        prompt: "Format into meeting notes",
+        icon: "file-text",
+        default_language: null,
+        sort_order: 0,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "mode-2",
+        name: "Coding Prompt",
+        prompt: "Rewrite as prompt",
+        icon: "code",
+        default_language: "en",
+        sort_order: 1,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+    vi.mocked(tauri.getCustomModes).mockResolvedValue(customModes);
+    useCustomModesStore.setState({ modes: customModes, loaded: true, loading: false });
+
+    render(<HomeView />);
+    const user = userEvent.setup();
+
+    const trigger = await screen.findByRole("button", { name: /^Custom$/i });
+    expect(trigger).toHaveAttribute("aria-haspopup", "menu");
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+
+    await user.click(trigger);
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    expect(screen.getByText("Custom Modes")).toBeInTheDocument();
+    expect(screen.getByRole("menuitemradio", { name: "Meeting Notes" })).toHaveAttribute(
+      "aria-checked",
+      "false",
+    );
+    expect(screen.getByRole("menuitemradio", { name: "Coding Prompt" })).toHaveAttribute(
+      "aria-checked",
+      "false",
+    );
+
+    await user.click(screen.getByRole("menuitem", { name: /Manage Modes/i }));
+    expect(navSpy).toHaveBeenCalledWith("settings", "modes");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("selects a custom mode via updateSetting, highlights trigger, hides built-in pill, and closes on Escape", async () => {
+    const customModes = [
+      {
+        id: "mode-1",
+        name: "Meeting Notes",
+        prompt: "Format into meeting notes",
+        icon: "file-text",
+        default_language: null,
+        sort_order: 0,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+    const settings = {
+      language: "en",
+      groq_api_key_set: true,
+      active_mode: "custom:mode-1",
+    };
+    vi.mocked(tauri.getSettings).mockResolvedValueOnce(settings);
+    vi.mocked(tauri.getCustomModes).mockResolvedValue(customModes);
+    useCustomModesStore.setState({ modes: customModes, loaded: true, loading: false });
+    useSettingsStore.setState({
+      settings,
+      loaded: true,
+      error: null,
+    });
+
+    render(<HomeView />);
+    const user = userEvent.setup();
+
+    const trigger = await screen.findByRole("button", { name: /Meeting Notes/i });
+    expect(trigger.className).toContain("border-vx-accent-ember");
+    expect(screen.getByTestId("mode-active-pill").className).toContain("opacity-0");
+    expect(screen.getByRole("button", { name: /Dictation/i })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+
+    await user.click(trigger);
+    expect(screen.getByRole("menuitemradio", { name: "Meeting Notes" })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+
+    await user.click(trigger);
+    await user.click(screen.getByRole("menuitemradio", { name: "Meeting Notes" }));
+    expect(tauri.updateSetting).toHaveBeenCalledWith("active_mode", "custom:mode-1");
+  });
+
+  it("resolves custom:<id> mode names in Recent Transcriptions metadata with fallback", () => {
+    const customModes = [
+      {
+        id: "mode-1",
+        name: "Meeting Notes",
+        prompt: "Format into meeting notes",
+        icon: "file-text",
+        default_language: null,
+        sort_order: 0,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+    vi.mocked(tauri.getCustomModes).mockResolvedValue(customModes);
+    useCustomModesStore.setState({ modes: customModes, loaded: true, loading: false });
+    useHistoryStore.setState({
+      items: [
+        {
+          id: "rec-custom-1",
+          text_raw: "raw meeting",
+          text_formatted: "formatted meeting",
+          mode: "custom:mode-1",
+          source_lang: "en",
+          duration_ms: 4000,
+          word_count: 2,
+          character_count: 17,
+          stt_engine: "groq",
+          llm_engine: "groq",
+          app_context: "Zoom",
+          created_at: new Date().toISOString(),
+          is_pinned: false,
+        },
+        {
+          id: "rec-custom-deleted",
+          text_raw: "raw deleted",
+          text_formatted: "formatted deleted",
+          mode: "custom:deleted-id",
+          source_lang: "en",
+          duration_ms: 4000,
+          word_count: 2,
+          character_count: 17,
+          stt_engine: "groq",
+          llm_engine: "groq",
+          app_context: "Docs",
+          created_at: new Date().toISOString(),
+          is_pinned: false,
+        },
+      ],
+      loading: false,
+      error: null,
+      query: "",
+    });
+
+    render(<HomeView />);
+
+    expect(screen.getByText(/Meeting Notes · Zoom/i)).toBeInTheDocument();
+    expect(screen.getByText(/Custom · Docs/i)).toBeInTheDocument();
   });
 });

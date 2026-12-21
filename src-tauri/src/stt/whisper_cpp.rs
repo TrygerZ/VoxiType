@@ -8,10 +8,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use serde::Deserialize;
 use uuid::Uuid;
 
 use super::groq_stt::encode_wav_16k_mono;
-use super::types::WhisperCppConfig;
+use super::types::{TranscriptSegment, WhisperCppConfig};
 use super::{SttConfig, SttEngine, TranscriptionResult};
 use crate::error::{AppError, Result};
 
@@ -44,6 +45,7 @@ impl WhisperCppEngine {
             language: config.language.clone(),
             prompt: config.initial_prompt.clone(),
             temperature: config.temperature,
+            include_timestamps: config.include_timestamps,
             audio: audio.to_vec(),
         }
     }
@@ -61,16 +63,17 @@ impl WhisperCppEngine {
 
         let run = self.build_run(audio, config);
         let duration_ms = audio.len() as u64 * 1000 / SAMPLE_RATE;
-        let text = tokio::task::spawn_blocking(move || run_whisper(run, cancel.as_deref()))
+        let output = tokio::task::spawn_blocking(move || run_whisper(run, cancel.as_deref()))
             .await
             .map_err(|e| AppError::stt(format!("whisper.cpp task failed: {e}")))??;
 
         Ok(TranscriptionResult {
-            text,
+            text: output.text,
             // whisper.cpp CLI does not expose a confidence signal.
             confidence: None,
             language: normalize_language(&config.language),
             duration_ms,
+            segments: output.segments,
         })
     }
 }
@@ -111,7 +114,41 @@ struct WhisperRun {
     language: String,
     prompt: Option<String>,
     temperature: f32,
+    include_timestamps: bool,
     audio: Vec<f32>,
+}
+
+struct WhisperOutput {
+    text: String,
+    segments: Vec<TranscriptSegment>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WhisperJsonOutput {
+    #[serde(default)]
+    transcription: Vec<WhisperJsonSegment>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WhisperJsonSegment {
+    #[serde(default)]
+    offsets: Option<WhisperOffsets>,
+    #[serde(default)]
+    timestamps: Option<WhisperTimestamps>,
+    #[serde(default)]
+    text: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct WhisperOffsets {
+    from: u64,
+    to: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct WhisperTimestamps {
+    from: String,
+    to: String,
 }
 
 struct TempRunDir {
@@ -165,7 +202,7 @@ fn process_timeout(sample_count: usize) -> Duration {
     Duration::from_secs((audio_secs * PROCESS_TIMEOUT_PER_AUDIO_SEC).max(MIN_PROCESS_TIMEOUT_SECS))
 }
 
-fn run_whisper(run: WhisperRun, cancel: Option<&AtomicBool>) -> Result<String> {
+fn run_whisper(run: WhisperRun, cancel: Option<&AtomicBool>) -> Result<WhisperOutput> {
     let dir = TempRunDir::new()?;
     let wav_path = dir.path.join("audio.wav");
     let output_prefix = dir.path.join("transcript");
@@ -186,7 +223,13 @@ fn run_whisper(run: WhisperRun, cancel: Option<&AtomicBool>) -> Result<String> {
         return Err(AppError::stt(format!("whisper.cpp failed: {err_msg}")));
     }
 
-    read_transcription_output(&output_prefix, &stdout_path)
+    let segments = if run.include_timestamps {
+        read_json_segments(&output_prefix)
+    } else {
+        Vec::new()
+    };
+    let text = read_transcription_output(&output_prefix, &stdout_path, &segments)?;
+    Ok(WhisperOutput { text, segments })
 }
 
 fn spawn_whisper_child(
@@ -296,6 +339,10 @@ fn build_args(run: &WhisperRun, wav_path: &Path, output_prefix: &Path) -> Vec<St
         "-np".to_string(),
     ];
 
+    if run.include_timestamps {
+        args.push("-oj".to_string());
+    }
+
     if let Some(prompt) = run
         .prompt
         .as_deref()
@@ -319,16 +366,25 @@ fn read_command_error(stderr_path: &Path, stdout_path: &Path) -> String {
     String::from_utf8_lossy(&stdout_bytes).trim().to_string()
 }
 
-fn read_transcription_output(output_prefix: &Path, stdout_path: &Path) -> Result<String> {
+fn read_transcription_output(
+    output_prefix: &Path,
+    stdout_path: &Path,
+    segments: &[TranscriptSegment],
+) -> Result<String> {
     let txt_path = output_prefix.with_extension("txt");
     let txt = fs::read_to_string(&txt_path)
         .map(|text| clean_text(&text))
         .unwrap_or_default();
-    // Fall back to stdout only when the txt output is missing or empty.
-    let text = if txt.is_empty() {
-        clean_text(&String::from_utf8_lossy(&read_stdout(stdout_path)))
-    } else {
+    let text = if !txt.is_empty() {
         txt
+    } else if !segments.is_empty() {
+        segments
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+    } else {
+        clean_text(&String::from_utf8_lossy(&read_stdout(stdout_path)))
     };
     if text.is_empty() {
         return Err(AppError::stt(
@@ -336,6 +392,67 @@ fn read_transcription_output(output_prefix: &Path, stdout_path: &Path) -> Result
         ));
     }
     Ok(text)
+}
+
+fn read_json_segments(output_prefix: &Path) -> Vec<TranscriptSegment> {
+    let json_path = output_prefix.with_extension("json");
+    let Ok(raw) = fs::read_to_string(&json_path) else {
+        return Vec::new();
+    };
+    let Ok(parsed) = serde_json::from_str::<WhisperJsonOutput>(&raw) else {
+        tracing::warn!("Failed to parse whisper.cpp JSON segment output");
+        return Vec::new();
+    };
+    parsed
+        .transcription
+        .into_iter()
+        .filter_map(convert_json_segment)
+        .collect()
+}
+
+fn convert_json_segment(seg: WhisperJsonSegment) -> Option<TranscriptSegment> {
+    let text = seg.text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let (start_ms, end_ms) = if let Some(offsets) = seg.offsets {
+        (offsets.from, offsets.to)
+    } else {
+        let ts = seg.timestamps?;
+        (
+            parse_whisper_timestamp(&ts.from)?,
+            parse_whisper_timestamp(&ts.to)?,
+        )
+    };
+    Some(TranscriptSegment {
+        start_ms,
+        end_ms: end_ms.max(start_ms),
+        text: text.to_string(),
+        raw_text: None,
+        speaker: None,
+    })
+}
+
+fn parse_whisper_timestamp(raw: &str) -> Option<u64> {
+    let (hms, ms_str) = raw.trim().split_once([',', '.'])?;
+    if ms_str.len() != 3 {
+        return None;
+    }
+    let mut parts = hms.split(':');
+    let hours: u64 = parts.next()?.parse().ok()?;
+    let mins: u64 = parts.next()?.parse().ok()?;
+    let secs: u64 = parts.next()?.parse().ok()?;
+    let ms: u64 = ms_str.parse().ok()?;
+    if parts.next().is_some() || mins >= 60 || secs >= 60 || ms >= 1000 {
+        return None;
+    }
+    Some(
+        hours
+            .saturating_mul(3_600_000)
+            .saturating_add(mins.saturating_mul(60_000))
+            .saturating_add(secs.saturating_mul(1_000))
+            .saturating_add(ms),
+    )
 }
 
 fn read_stdout(stdout_path: &Path) -> Vec<u8> {
@@ -377,6 +494,7 @@ mod tests {
             language: "id".to_string(),
             prompt: Some("VoxiType".to_string()),
             temperature: 0.0,
+            include_timestamps: false,
             audio: vec![0.0; 16],
         }
     }
@@ -427,6 +545,7 @@ mod tests {
                     initial_prompt: None,
                     hotwords: Vec::new(),
                     temperature: 0.0,
+                    include_timestamps: false,
                 },
             )
             .await
@@ -611,6 +730,7 @@ done
             initial_prompt: None,
             hotwords: Vec::new(),
             temperature: 0.0,
+            include_timestamps: false,
         }
     }
 
@@ -674,6 +794,7 @@ done
             language: "en".to_string(),
             prompt: None,
             temperature: 0.0,
+            include_timestamps: false,
             audio: vec![],
         };
         let wav = dir.path.join("a.wav");

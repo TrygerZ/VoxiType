@@ -2,6 +2,19 @@
 
 use serde::{Deserialize, Serialize};
 
+/// One timed transcript segment returned by a timestamp-capable STT engine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TranscriptSegment {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+    /// Original unformatted segment text when LLM formatting modified `text`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<String>,
+}
+
 /// Result of a transcription request.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TranscriptionResult {
@@ -12,6 +25,8 @@ pub struct TranscriptionResult {
     /// Detected language: "id", "en", "unknown".
     pub language: String,
     pub duration_ms: u64,
+    #[serde(default)]
+    pub segments: Vec<TranscriptSegment>,
 }
 
 impl TranscriptionResult {
@@ -21,6 +36,7 @@ impl TranscriptionResult {
             confidence: None,
             language: language.into(),
             duration_ms: 0,
+            segments: Vec::new(),
         }
     }
 }
@@ -52,6 +68,9 @@ pub struct SttConfig {
     pub hotwords: Vec<String>,
     /// Decoding temperature.
     pub temperature: f32,
+    /// Request segment timestamps when supported by the provider.
+    #[serde(default)]
+    pub include_timestamps: bool,
 }
 
 impl Default for SttConfig {
@@ -61,6 +80,7 @@ impl Default for SttConfig {
             initial_prompt: None,
             hotwords: Vec::new(),
             temperature: 0.0,
+            include_timestamps: false,
         }
     }
 }

@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { Upload } from "lucide-react";
+import { ChevronDown, Upload } from "lucide-react";
 
 import { invokeAction } from "../../lib/invokeAction";
 import { type Translate, useT } from "../../lib/i18n";
+import { formatCustomModeId } from "../../lib/modeTemplates";
 import {
   type ApiBaseUrlValidation,
   type EncryptedApiKeyKey,
@@ -13,10 +14,12 @@ import {
   validateApiBaseUrl,
 } from "../../lib/providers";
 import { getStringSetting } from "../../lib/settingsGuards";
+import { useCustomModesStore } from "../../stores/customModesStore";
 import {
   type FileItem,
   type FileLlmEngineId,
   normalizeFileLanguage,
+  normalizeFileMode,
   normalizeSttEngine,
   resolveEnabledLlmEngine,
   useFileTranscriptionStore,
@@ -45,11 +48,36 @@ const STT_OPTIONS: { value: SttEngineId; label: string }[] = STT_PROVIDERS.map(
   }),
 );
 
-const EXPORT_OPTIONS: { value: TranscriptExportFormat; label: string }[] = [
-  { value: "txt", label: "TXT" },
-  { value: "docx", label: "Word (DOCX)" },
-  { value: "pdf", label: "PDF" },
+const EXPORT_DOCUMENT_FORMATS: {
+  value: TranscriptExportFormat;
+  labelKey: string;
+}[] = [
+  { value: "txt", labelKey: "file.export_format_txt" },
+  { value: "docx", labelKey: "file.export_format_docx" },
+  { value: "pdf", labelKey: "file.export_format_pdf" },
+  { value: "md", labelKey: "file.export_format_md" },
 ];
+
+const EXPORT_SUBTITLE_FORMATS: {
+  value: TranscriptExportFormat;
+  labelKey: string;
+}[] = [
+  { value: "srt", labelKey: "file.export_format_srt" },
+  { value: "vtt", labelKey: "file.export_format_vtt" },
+  { value: "json", labelKey: "file.export_format_json" },
+];
+
+const ALL_EXPORT_FORMATS: readonly TranscriptExportFormat[] = [
+  ...EXPORT_DOCUMENT_FORMATS.map((fmt) => fmt.value),
+  ...EXPORT_SUBTITLE_FORMATS.map((fmt) => fmt.value),
+];
+
+const DOCUMENT_TIMESTAMP_FORMATS = new Set<TranscriptExportFormat>([
+  "txt",
+  "docx",
+  "pdf",
+]);
+const SUBTITLE_FORMATS = new Set<TranscriptExportFormat>(["srt", "vtt"]);
 
 const URL_VALIDATION_KEY: Record<Exclude<ApiBaseUrlValidation, "ok">, string> = {
   empty: "validation.url_empty",
@@ -74,6 +102,8 @@ function defaultsFrom(settings: Settings) {
     stt_engine: normalizeSttEngine(settings.stt_engine),
     language: normalizeFileLanguage(settings.stt_language),
     llm_engine: null,
+    mode: normalizeFileMode(settings.active_mode),
+    include_timestamps: false,
     apply_dictionary: true,
   };
 }
@@ -236,6 +266,10 @@ function QueueHeaderBadge({
 export function FileTranscriptionPanel() {
   const t = useT();
   const settings = useSettingsStore((s) => s.settings);
+  const customModes = useCustomModesStore((s) => s.modes);
+  const customModesLoaded = useCustomModesStore((s) => s.loaded);
+  const customModesLoading = useCustomModesStore((s) => s.loading);
+  const loadCustomModes = useCustomModesStore((s) => s.load);
   const store = useFileTranscriptionStore();
   const {
     items,
@@ -244,6 +278,7 @@ export function FileTranscriptionPanel() {
     status,
     cancelled,
     exportFormat,
+    exportIncludeTimestamps,
     exporting,
     initOptions,
   } = store;
@@ -252,6 +287,12 @@ export function FileTranscriptionPanel() {
   useEffect(() => {
     initOptions(defaultsFrom(settings));
   }, [initOptions, settings]);
+
+  useEffect(() => {
+    if (!customModesLoaded && !customModesLoading) {
+      void loadCustomModes();
+    }
+  }, [customModesLoaded, customModesLoading, loadCustomModes]);
 
   useEffect(() => {
     let active = true;
@@ -304,9 +345,31 @@ export function FileTranscriptionPanel() {
     options.llm_engine,
   );
   const pendingCount = items.filter((item) => item.status !== "done").length;
-  const finishedPaths = items
-    .filter((item) => item.result)
-    .map((item) => item.path);
+  const finishedItems = items.filter((item) => item.result);
+  const finishedPaths = finishedItems.map((item) => item.path);
+  const hasAnySegments = finishedItems.some((item) =>
+    Boolean(item.result?.segments && item.result.segments.length > 0),
+  );
+  const hasMissingSegments = finishedItems.some(
+    (item) => !item.result?.segments || item.result.segments.length === 0,
+  );
+  const showIncludeTimestampsToggle =
+    DOCUMENT_TIMESTAMP_FORMATS.has(exportFormat) && hasAnySegments;
+  const showSegmentsUnavailableNote =
+    SUBTITLE_FORMATS.has(exportFormat) && hasMissingSegments;
+  const modeOptions = [
+    { value: "dictation", label: t("settings.modes.dictation") },
+    { value: "message", label: t("settings.modes.message") },
+    { value: "email", label: t("settings.modes.email") },
+    ...customModes.map((mode) => ({
+      value: formatCustomModeId(mode.id),
+      label: mode.name,
+    })),
+  ];
+  const normalizedMode = normalizeFileMode(options.mode);
+  const effectiveMode = modeOptions.some((o) => o.value === normalizedMode)
+    ? normalizedMode
+    : "dictation";
   const llmOptions: { value: FileLlmEngineId; label: string }[] = [
     {
       value: "openai_compatible",
@@ -409,19 +472,36 @@ export function FileTranscriptionPanel() {
             }
           />
           {llmEnabled && options.llm_engine && (
-            <Select
-              aria-label={t("file.llm_engine")}
-              options={llmOptions}
-              value={options.llm_engine}
-              disabled={busy}
-              className="w-auto py-1.5 text-xs"
-              onChange={(e) =>
-                store.setOptions({
-                  llm_engine: resolveEnabledLlmEngine(e.target.value),
-                })
-              }
-            />
+            <>
+              <Select
+                aria-label={t("file.llm_engine")}
+                options={llmOptions}
+                value={options.llm_engine}
+                disabled={busy}
+                className="w-auto py-1.5 text-xs"
+                onChange={(e) =>
+                  store.setOptions({
+                    llm_engine: resolveEnabledLlmEngine(e.target.value),
+                  })
+                }
+              />
+              <Select
+                aria-label={t("file.mode_label")}
+                options={modeOptions}
+                value={effectiveMode}
+                disabled={busy}
+                className="w-auto max-w-[180px] py-1.5 text-xs"
+                onChange={(e) => store.setOptions({ mode: e.target.value })}
+              />
+            </>
           )}
+          <Switch
+            checked={Boolean(options.include_timestamps)}
+            label={t("file.timestamps_short")}
+            ariaLabel={t("file.timestamps_toggle")}
+            disabled={busy}
+            onChange={(on) => store.setOptions({ include_timestamps: on })}
+          />
           <Switch
             checked={options.apply_dictionary}
             label={t("file.dictionary_short")}
@@ -524,26 +604,62 @@ export function FileTranscriptionPanel() {
           )}
 
           {finishedPaths.length > 0 && (
-            <div className="bg-vx-bg-surface border border-vx-border-subtle rounded-[8px] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="bg-vx-bg-surface border border-vx-border-subtle rounded-[10px] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3">
               <span className="text-xs font-medium text-vx-text-secondary">
                 {t("file.batch_export_format")}
               </span>
-              <div className="flex items-center gap-2.5">
-                <Select
-                  aria-label={t("file.export_format")}
-                  options={EXPORT_OPTIONS}
-                  value={exportFormat}
-                  className="w-auto py-1.5 text-xs"
-                  onChange={(e) =>
-                    store.setExportFormat(
-                      pickOption(
-                        EXPORT_OPTIONS.map((o) => o.value),
-                        e.target.value,
-                        "txt",
-                      ),
-                    )
-                  }
-                />
+              <div className="flex flex-wrap items-center gap-2.5">
+                <div className="relative has-[:disabled]:opacity-50">
+                  <select
+                    aria-label={t("file.export_format")}
+                    value={exportFormat}
+                    onChange={(e) =>
+                      store.setExportFormat(
+                        pickOption(ALL_EXPORT_FORMATS, e.target.value, "txt"),
+                      )
+                    }
+                    className="w-auto max-w-full appearance-none rounded-[8px] bg-vx-bg-subtle border border-vx-border-default px-3 py-1.5 pr-9 text-xs leading-[18px] text-vx-text-primary transition-[border-color,box-shadow] duration-[120ms] ease-[var(--ease-vx-out)] focus:outline-none focus:border-vx-accent-ember focus:ring-1 focus:ring-vx-accent-ember disabled:cursor-not-allowed"
+                  >
+                    <optgroup
+                      label={t("file.export_group_documents")}
+                      className="bg-vx-bg-surface text-vx-text-primary"
+                    >
+                      {EXPORT_DOCUMENT_FORMATS.map((fmt) => (
+                        <option
+                          key={fmt.value}
+                          value={fmt.value}
+                          className="bg-vx-bg-surface text-vx-text-primary"
+                        >
+                          {t(fmt.labelKey)}
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup
+                      label={t("file.export_group_subtitles")}
+                      className="bg-vx-bg-surface text-vx-text-primary"
+                    >
+                      {EXPORT_SUBTITLE_FORMATS.map((fmt) => (
+                        <option
+                          key={fmt.value}
+                          value={fmt.value}
+                          className="bg-vx-bg-surface text-vx-text-primary"
+                        >
+                          {t(fmt.labelKey)}
+                        </option>
+                      ))}
+                    </optgroup>
+                  </select>
+                  <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-vx-text-muted" />
+                </div>
+                {showIncludeTimestampsToggle && (
+                  <Switch
+                    checked={exportIncludeTimestamps}
+                    label={t("file.export_include_timestamps")}
+                    ariaLabel={t("file.export_include_timestamps")}
+                    disabled={exporting}
+                    onChange={store.setExportIncludeTimestamps}
+                  />
+                )}
                 <Button
                   variant="primary"
                   size="sm"
@@ -553,6 +669,11 @@ export function FileTranscriptionPanel() {
                   {t("file.export_all", { count: finishedPaths.length })}
                 </Button>
               </div>
+              {showSegmentsUnavailableNote && (
+                <p role="status" className="w-full text-xs text-vx-text-secondary">
+                  {t("file.export_segments_unavailable")}
+                </p>
+              )}
             </div>
           )}
         </div>

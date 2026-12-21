@@ -19,6 +19,9 @@ use super::resampler::Resampler;
 use super::TARGET_SAMPLE_RATE;
 use crate::error::{AppError, Result};
 
+/// Milliseconds per second used for sample-to-timestamp conversion.
+const MS_PER_SECOND: u64 = 1000;
+
 /// Window used to measure loudness when searching for a cut point (100 ms).
 const SILENCE_WINDOW_SAMPLES: usize = TARGET_SAMPLE_RATE as usize / 10;
 
@@ -157,6 +160,13 @@ pub fn too_long_error(max_secs: u64) -> AppError {
     ))
 }
 
+/// A decoded 16 kHz mono audio chunk tagged with its exact sample-counted start offset.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AudioChunk {
+    pub samples: Vec<f32>,
+    pub start_offset_ms: u64,
+}
+
 /// Splits a sample stream into chunks, cutting at the quietest window so words
 /// are not split. A chunk is cut as soon as a window below [`SILENT_WINDOW_RMS`]
 /// is found near the boundary; when the audio is uniformly loud, the buffer is
@@ -167,6 +177,7 @@ pub struct ChunkSplitter {
     chunk_len: usize,
     search_len: usize,
     extend_len: usize,
+    emitted_samples: u64,
 }
 
 impl ChunkSplitter {
@@ -176,36 +187,73 @@ impl ChunkSplitter {
             chunk_len,
             search_len: search_len.min(chunk_len / 2),
             extend_len,
+            emitted_samples: 0,
         }
     }
 
-    /// Append samples and return every chunk that is now complete.
-    pub fn push(&mut self, samples: &[f32]) -> Vec<Vec<f32>> {
+    fn offset_ms(&self) -> u64 {
+        self.emitted_samples.saturating_mul(MS_PER_SECOND) / TARGET_SAMPLE_RATE as u64
+    }
+
+    fn next_cut(&self) -> Option<usize> {
+        let search_start = self.chunk_len - self.search_len;
+        let (quiet_cut, energy) = quietest_cut(&self.buffer, search_start, self.chunk_len);
+        if energy < SILENT_WINDOW_RMS * SILENT_WINDOW_RMS {
+            // A silent window exists near the boundary; cut there immediately.
+            Some(quiet_cut)
+        } else if self.buffer.len() >= self.chunk_len + self.extend_len {
+            // Uniformly loud: the extended tail may hold a quieter spot.
+            let limit = (self.chunk_len + self.extend_len).min(self.buffer.len());
+            Some(quietest_cut(&self.buffer, search_start, limit).0)
+        } else {
+            // Not yet long enough to force a cut; wait for more samples.
+            None
+        }
+    }
+
+    /// Append samples and return every complete chunk with its exact start offset.
+    pub fn push_with_offsets(&mut self, samples: &[f32]) -> Vec<AudioChunk> {
         self.buffer.extend_from_slice(samples);
         let mut chunks = Vec::new();
         while self.buffer.len() >= self.chunk_len {
-            let search_start = self.chunk_len - self.search_len;
-            let (quiet_cut, energy) = quietest_cut(&self.buffer, search_start, self.chunk_len);
-            let cut = if energy < SILENT_WINDOW_RMS * SILENT_WINDOW_RMS {
-                // A silent window exists near the boundary; cut there immediately.
-                quiet_cut
-            } else if self.buffer.len() >= self.chunk_len + self.extend_len {
-                // Uniformly loud: the extended tail may hold a quieter spot.
-                let limit = (self.chunk_len + self.extend_len).min(self.buffer.len());
-                quietest_cut(&self.buffer, search_start, limit).0
-            } else {
-                // Not yet long enough to force a cut; wait for more samples.
+            let Some(cut) = self.next_cut() else {
                 break;
             };
+            let start_offset_ms = self.offset_ms();
             let rest = self.buffer.split_off(cut);
-            chunks.push(std::mem::replace(&mut self.buffer, rest));
+            let chunk_samples = std::mem::replace(&mut self.buffer, rest);
+            self.emitted_samples = self.emitted_samples.saturating_add(cut as u64);
+            chunks.push(AudioChunk {
+                samples: chunk_samples,
+                start_offset_ms,
+            });
         }
         chunks
     }
 
+    /// Return the trailing partial chunk with its exact start offset, if any.
+    pub fn finish_with_offset(self) -> Option<AudioChunk> {
+        if self.buffer.is_empty() {
+            return None;
+        }
+        let start_offset_ms = self.offset_ms();
+        Some(AudioChunk {
+            samples: self.buffer,
+            start_offset_ms,
+        })
+    }
+
+    /// Append samples and return every chunk that is now complete.
+    pub fn push(&mut self, samples: &[f32]) -> Vec<Vec<f32>> {
+        self.push_with_offsets(samples)
+            .into_iter()
+            .map(|chunk| chunk.samples)
+            .collect()
+    }
+
     /// Return the trailing partial chunk, if any.
     pub fn finish(self) -> Option<Vec<f32>> {
-        (!self.buffer.is_empty()).then_some(self.buffer)
+        self.finish_with_offset().map(|chunk| chunk.samples)
     }
 }
 

@@ -11,10 +11,12 @@ import {
 import {
   ArrowRight,
   Check,
+  ChevronDown,
   Copy,
   Languages,
   Mic,
   Pin,
+  Plus,
   Sparkles,
   Volume2,
 } from "lucide-react";
@@ -22,6 +24,7 @@ import {
 import { invokeAction } from "../../lib/invokeAction";
 import { modeLabel, type Translate, useT } from "../../lib/i18n";
 import { getLanguageLabel } from "../../lib/languages";
+import { formatCustomModeId, parseCustomModeId } from "../../lib/modeTemplates";
 import { navigate, openOnboarding } from "../../lib/navigate";
 import {
   getLlmPreset,
@@ -37,6 +40,7 @@ import {
 import { onEvent, reInject, startRecording, stopRecording } from "../../lib/tauri";
 import { usePlatform } from "../../lib/usePlatform";
 import { type InjectionOutcome, useAppStore } from "../../stores/appStore";
+import { useCustomModesStore } from "../../stores/customModesStore";
 import { useDictionaryStore } from "../../stores/dictionaryStore";
 import { useHistoryStore } from "../../stores/historyStore";
 import { useSettingsStore } from "../../stores/settingsStore";
@@ -44,6 +48,7 @@ import { useSnippetStore } from "../../stores/snippetStore";
 import { useStatsStore } from "../../stores/statsStore";
 import type {
   AppStateEnum,
+  CustomMode,
   Settings,
   TranscriptionEntry,
   UsageStats,
@@ -102,9 +107,26 @@ function formatItemTime(createdAt: string): string {
   return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-function buildItemMeta(item: TranscriptionEntry, t: Translate): string {
+function resolveModeLabel(
+  t: Translate,
+  mode: string,
+  customModes: CustomMode[],
+): string {
+  const customId = parseCustomModeId(mode);
+  if (customId !== null) {
+    const match = customModes.find((m) => m.id === customId);
+    return match ? match.name : t("home.custom_modes_btn");
+  }
+  return modeLabel(t, mode);
+}
+
+function buildItemMeta(
+  item: TranscriptionEntry,
+  t: Translate,
+  customModes: CustomMode[],
+): string {
   const parts = [
-    modeLabel(t, item.mode),
+    resolveModeLabel(t, item.mode, customModes),
     item.app_context ?? "",
     item.word_count > 0 ? `${item.word_count} ${t("home.words")}` : "",
     formatItemTime(item.created_at),
@@ -756,20 +778,153 @@ function LifetimeTelemetryCard({
   );
 }
 
+function CustomModesDropdown({
+  t,
+  activeMode,
+  customModes,
+  activeCustomMode,
+  isCustomActive,
+  onUpdateSetting,
+}: {
+  t: Translate;
+  activeMode: string;
+  customModes: CustomMode[];
+  activeCustomMode: CustomMode | undefined;
+  isCustomActive: boolean;
+  onUpdateSetting: (key: string, value: unknown) => Promise<void>;
+}) {
+  const [open, setOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      const target = event.target;
+      if (
+        menuRef.current &&
+        target instanceof Node &&
+        !menuRef.current.contains(target)
+      ) {
+        setOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [open]);
+
+  const triggerLabel = activeCustomMode
+    ? activeCustomMode.name
+    : t("home.custom_modes_btn");
+
+  return (
+    <div
+      ref={menuRef}
+      className="relative flex shrink-0 sm:max-w-[136px] lg:max-w-[144px]"
+    >
+      <button
+        ref={triggerRef}
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((prev) => !prev)}
+        className={`w-full shrink-0 sm:max-w-[136px] lg:max-w-[144px] rounded-[8px] border px-2.5 py-1.5 text-xs font-medium inline-flex items-center justify-between gap-1.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-vx-accent-ember ${
+          isCustomActive
+            ? "border-vx-accent-ember bg-vx-accent-ember-soft/60 text-vx-text-primary"
+            : "border-vx-border-subtle bg-vx-bg-subtle text-vx-text-secondary hover:border-vx-border-default hover:text-vx-text-primary"
+        }`}
+      >
+        <span className="inline-flex min-w-0 items-center gap-1.5">
+          <Sparkles className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">{triggerLabel}</span>
+        </span>
+        <ChevronDown
+          className={`h-3.5 w-3.5 shrink-0 transition-transform duration-[150ms] motion-reduce:transition-none ${
+            open ? "rotate-180" : ""
+          }`}
+        />
+      </button>
+
+      {open && (
+        <div
+          role="menu"
+          aria-label={t("home.custom_modes_group")}
+          className="absolute right-0 top-full z-40 mt-1.5 max-h-60 w-56 max-w-[calc(100vw-32px)] overflow-y-auto rounded-[10px] border border-vx-border-default bg-vx-bg-elevated p-1.5 shadow-vx-dock"
+        >
+          <div className="px-2 py-1 text-[11px] font-medium uppercase tracking-[0.08em] text-vx-text-muted">
+            {t("home.custom_modes_group")}
+          </div>
+          {customModes.map((m) => {
+            const modeId = formatCustomModeId(m.id);
+            const selected = activeMode === modeId;
+            return (
+              <button
+                key={m.id}
+                type="button"
+                role="menuitemradio"
+                aria-checked={selected}
+                onClick={() => {
+                  setOpen(false);
+                  void invokeAction(() => onUpdateSetting("active_mode", modeId));
+                }}
+                className={`flex w-full items-center justify-between gap-2 rounded-[6px] px-2 py-1.5 text-left text-xs transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-vx-accent-ember ${
+                  selected
+                    ? "bg-vx-accent-ember-soft/60 font-medium text-vx-text-primary"
+                    : "text-vx-text-secondary hover:bg-vx-bg-subtle hover:text-vx-text-primary"
+                }`}
+              >
+                <span className="truncate">{m.name}</span>
+                {selected && (
+                  <Check className="h-3.5 w-3.5 shrink-0 text-vx-accent-ember" />
+                )}
+              </button>
+            );
+          })}
+          <div className="my-1 border-t border-vx-border-subtle" />
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setOpen(false);
+              navigate("settings", "modes");
+            }}
+            className="flex w-full items-center gap-1.5 rounded-[6px] px-2 py-1.5 text-left text-xs font-medium text-vx-text-secondary transition-colors hover:bg-vx-bg-subtle hover:text-vx-text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-vx-accent-ember"
+          >
+            <Plus className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">{t("home.manage_modes")}</span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function ModeTranslateCard({
   t,
   activeMode,
+  customModes,
   translationEnabled,
   translationTarget,
   onUpdateSetting,
 }: {
   t: Translate;
   activeMode: string;
+  customModes: CustomMode[];
   translationEnabled: boolean;
   translationTarget: string;
   onUpdateSetting: (key: string, value: unknown) => Promise<void>;
 }) {
-  const baseModes = [
+  const modes = [
     {
       id: "dictation",
       label: t("settings.modes.dictation"),
@@ -786,65 +941,88 @@ function ModeTranslateCard({
       desc: t("home.mode.email.desc"),
     },
   ];
-  const modes = BUILT_IN_CONSOLE_MODES.has(activeMode)
-    ? baseModes
-    : [...baseModes, { id: activeMode, label: modeLabel(t, activeMode), desc: "" }];
+
+  const isBuiltInActive = BUILT_IN_CONSOLE_MODES.has(activeMode);
+  const activeCustomId = parseCustomModeId(activeMode);
+  const activeCustomMode =
+    activeCustomId !== null
+      ? customModes.find((m) => m.id === activeCustomId)
+      : undefined;
+  const isCustomActive = activeCustomId !== null;
+  const showCustomSelector = customModes.length > 0 || isCustomActive;
 
   const railRef = useRef<HTMLDivElement | null>(null);
   const btnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
-  const indicator = useSlidingHorizontalIndicator(activeMode, railRef, btnRefs);
+  const indicator = useSlidingHorizontalIndicator(
+    isBuiltInActive ? activeMode : "",
+    railRef,
+    btnRefs,
+  );
 
   const targetName = getLanguageLabel(translationTarget);
 
   return (
-    <section className="vx-card-rise vx-stagger-2 bg-vx-bg-surface border border-vx-border-subtle rounded-[12px] px-3.5 py-2.5 lg:px-4 lg:py-3 flex flex-col gap-2 lg:gap-2.5">
-      <div
-        ref={railRef}
-        className={`relative grid gap-1 rounded-[8px] border border-vx-border-subtle bg-vx-bg-subtle p-[3px] ${
-          modes.length === 4 ? "grid-cols-2 sm:grid-cols-4" : "grid-cols-3"
-        }`}
-      >
-        <span
-          data-testid="mode-active-pill"
-          aria-hidden="true"
-          className={`pointer-events-none absolute top-[3px] bottom-[3px] left-0 rounded-[6px] border border-vx-border-strong bg-vx-bg-elevated shadow-vx-subtle transition-[transform,width,opacity] duration-[200ms] ease-[var(--ease-vx-out)] ${
-            indicator.ready ? "opacity-100" : "opacity-0"
-          }`}
-          style={{
-            width: `${indicator.width}px`,
-            transform: `translateX(${indicator.left}px)`,
-          }}
-        />
-        {modes.map((m) => {
-          const isSelected = activeMode === m.id;
-          return (
-            <button
-              key={m.id}
-              ref={(el) => {
-                btnRefs.current[m.id] = el;
-              }}
-              type="button"
-              aria-pressed={isSelected}
-              onClick={() =>
-                void invokeAction(() => onUpdateSetting("active_mode", m.id))
-              }
-              className={`relative z-10 flex flex-col items-center justify-center rounded-[6px] border px-1.5 sm:px-2.5 py-1.5 text-center transition-colors duration-[150ms] focus:outline-none focus-visible:ring-2 focus-visible:ring-vx-accent-ember ${
-                isSelected
-                  ? indicator.ready
-                    ? "border-transparent bg-transparent text-vx-text-primary"
-                    : "border-vx-border-strong bg-vx-bg-elevated text-vx-text-primary shadow-vx-subtle"
-                  : "border-transparent bg-transparent text-vx-text-secondary hover:text-vx-text-primary"
-              }`}
-            >
-              <span className="text-[13px] font-medium">{m.label}</span>
-              {m.desc && (
-                <span className="mt-0.5 text-[11px] text-vx-text-muted">
-                  {m.desc}
+    <section className="relative z-20 vx-card-rise vx-stagger-2 bg-vx-bg-surface border border-vx-border-subtle rounded-[12px] px-3.5 py-2.5 lg:px-4 lg:py-3 flex flex-col gap-2 lg:gap-2.5">
+      <div className="flex flex-col sm:flex-row items-stretch gap-1.5">
+        <div
+          ref={railRef}
+          className="relative grid flex-1 min-w-0 grid-cols-3 gap-1 rounded-[8px] border border-vx-border-subtle bg-vx-bg-subtle p-[3px]"
+        >
+          <span
+            data-testid="mode-active-pill"
+            aria-hidden="true"
+            className={`pointer-events-none absolute top-[3px] bottom-[3px] left-0 rounded-[6px] border border-vx-border-strong bg-vx-bg-elevated shadow-vx-subtle transition-[transform,width,opacity] duration-[200ms] ease-[var(--ease-vx-out)] ${
+              isBuiltInActive && indicator.ready ? "opacity-100" : "opacity-0"
+            }`}
+            style={{
+              width: `${indicator.width}px`,
+              transform: `translateX(${indicator.left}px)`,
+            }}
+          />
+          {modes.map((m) => {
+            const isSelected = activeMode === m.id;
+            return (
+              <button
+                key={m.id}
+                ref={(el) => {
+                  btnRefs.current[m.id] = el;
+                }}
+                type="button"
+                aria-pressed={isSelected}
+                onClick={() =>
+                  void invokeAction(() => onUpdateSetting("active_mode", m.id))
+                }
+                className={`relative z-10 flex min-w-0 flex-col items-center justify-center rounded-[6px] border px-1.5 sm:px-2.5 py-1.5 text-center transition-colors duration-[150ms] focus:outline-none focus-visible:ring-2 focus-visible:ring-vx-accent-ember ${
+                  isSelected
+                    ? indicator.ready
+                      ? "border-transparent bg-transparent text-vx-text-primary"
+                      : "border-vx-border-strong bg-vx-bg-elevated text-vx-text-primary shadow-vx-subtle"
+                    : "border-transparent bg-transparent text-vx-text-secondary hover:text-vx-text-primary"
+                }`}
+              >
+                <span className="max-w-full truncate text-[13px] font-medium">
+                  {m.label}
                 </span>
-              )}
-            </button>
-          );
-        })}
+                {m.desc && (
+                  <span className="mt-0.5 max-w-full truncate text-[11px] text-vx-text-muted">
+                    {m.desc}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {showCustomSelector && (
+          <CustomModesDropdown
+            t={t}
+            activeMode={activeMode}
+            customModes={customModes}
+            activeCustomMode={activeCustomMode}
+            isCustomActive={isCustomActive}
+            onUpdateSetting={onUpdateSetting}
+          />
+        )}
       </div>
 
       <div className="bg-vx-bg-subtle border border-vx-border-subtle rounded-[8px] px-3 py-1.5 lg:py-2 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-3">
@@ -887,6 +1065,7 @@ function ModeTranslateCard({
 function RecentTranscriptionsCard({
   t,
   recentItems,
+  customModes,
   historyError,
   copiedId,
   injectedId,
@@ -897,6 +1076,7 @@ function RecentTranscriptionsCard({
 }: {
   t: Translate;
   recentItems: TranscriptionEntry[];
+  customModes: CustomMode[];
   historyError: string | null;
   copiedId: string | null;
   injectedId: string | null;
@@ -998,7 +1178,7 @@ function RecentTranscriptionsCard({
                   </div>
                 </div>
                 <p className="text-xs leading-4 text-vx-text-muted">
-                  {buildItemMeta(item, t)}
+                  {buildItemMeta(item, t, customModes)}
                 </p>
               </div>
             );
@@ -1038,6 +1218,9 @@ export function HomeView() {
   const snippets = useSnippetStore((s) => s.snippets);
   const loadSnippets = useSnippetStore((s) => s.load);
 
+  const customModes = useCustomModesStore((s) => s.modes);
+  const loadCustomModes = useCustomModesStore((s) => s.load);
+
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [injectedId, setInjectedId] = useState<string | null>(null);
   const platform = usePlatform();
@@ -1052,7 +1235,15 @@ export function HomeView() {
     void loadStats();
     void loadDictionary();
     void loadSnippets();
-  }, [loadHistory, loadSettings, loadStats, loadDictionary, loadSnippets]);
+    void loadCustomModes();
+  }, [
+    loadHistory,
+    loadSettings,
+    loadStats,
+    loadDictionary,
+    loadSnippets,
+    loadCustomModes,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -1172,6 +1363,7 @@ export function HomeView() {
           <ModeTranslateCard
             t={t}
             activeMode={activeMode}
+            customModes={customModes}
             translationEnabled={translationEnabled}
             translationTarget={translationTarget}
             onUpdateSetting={updateSetting}
@@ -1180,6 +1372,7 @@ export function HomeView() {
           <RecentTranscriptionsCard
             t={t}
             recentItems={recentItems}
+            customModes={customModes}
             historyError={historyError}
             copiedId={copiedId}
             injectedId={injectedId}

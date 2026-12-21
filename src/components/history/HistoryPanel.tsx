@@ -4,18 +4,24 @@ import { History as HistoryIcon, Pin, Search, Trash2 } from "lucide-react";
 import { downloadBlob } from "../../lib/downloadBlob";
 import { modeLabel, type Translate, useT } from "../../lib/i18n";
 import { invokeAction } from "../../lib/invokeAction";
+import { formatCustomModeId, parseCustomModeId } from "../../lib/modeTemplates";
 import { exportHistory, reInject } from "../../lib/tauri";
+import { useCustomModesStore } from "../../stores/customModesStore";
 import { useHistoryStore } from "../../stores/historyStore";
-import type { TranscriptionEntry } from "../../types/app";
+import type { CustomMode, TranscriptionEntry } from "../../types/app";
+import {
+  getTranscriptCopyText,
+  TranscriptView,
+  type TranscriptViewTab,
+} from "../common/TranscriptView";
 import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
 import { Select } from "../ui/Select";
 import { StatusBadge } from "../ui/StatusBadge";
 import { toast } from "../ui/Toast";
 
-type ReaderTab = "formatted" | "raw";
-
 const COPY_FEEDBACK_MS = 1200;
+const SKELETON_CARD_COUNT = 4;
 
 function formatDateTime(dateStr?: string | null): string {
   if (!dateStr) return "";
@@ -35,9 +41,26 @@ function formatDurationMs(ms?: number | null): string {
   return `${mins}:${secs}`;
 }
 
-function buildEntryMeta(item: TranscriptionEntry, t: Translate): string {
+function resolveHistoryModeLabel(
+  t: Translate,
+  mode: string,
+  customModes: readonly CustomMode[],
+): string {
+  const customId = parseCustomModeId(mode);
+  if (customId) {
+    const found = customModes.find((m) => m.id === customId);
+    return found ? found.name : t("home.custom_modes_btn");
+  }
+  return modeLabel(t, mode);
+}
+
+function buildEntryMeta(
+  item: TranscriptionEntry,
+  t: Translate,
+  customModes: readonly CustomMode[],
+): string {
   return [
-    modeLabel(t, item.mode),
+    resolveHistoryModeLabel(t, item.mode, customModes),
     item.app_context ?? "",
     t("history.words_suffix", { count: item.word_count }),
     formatDateTime(item.created_at),
@@ -46,10 +69,46 @@ function buildEntryMeta(item: TranscriptionEntry, t: Translate): string {
     .join(" \u00b7 ");
 }
 
+function HistoryLoadingSkeleton({ label }: { label: string }) {
+  return (
+    <div
+      role="status"
+      aria-label={label}
+      className="grid grid-cols-1 gap-4 md:grid-cols-[minmax(240px,0.42fr)_minmax(0,0.58fr)] lg:grid-cols-[minmax(0,0.44fr)_minmax(0,0.56fr)] flex-1 min-h-0"
+    >
+      <span className="sr-only">{label}</span>
+      <div className="flex flex-col gap-2 pr-1">
+        {Array.from({ length: SKELETON_CARD_COUNT }, (_, idx) => (
+          <div
+            key={idx}
+            className="h-[76px] rounded-[8px] border border-vx-border-subtle bg-vx-bg-surface px-3.5 py-3 flex flex-col justify-between"
+          >
+            <div className="h-3.5 w-4/5 rounded bg-vx-bg-elevated animate-pulse motion-reduce:animate-none" />
+            <div className="h-3 w-1/2 rounded bg-vx-bg-elevated animate-pulse motion-reduce:animate-none" />
+          </div>
+        ))}
+      </div>
+      <div className="min-h-[260px] rounded-[12px] border border-vx-border-subtle bg-vx-bg-surface px-4 py-4 sm:px-5 sm:py-[18px] flex flex-col gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="h-6 w-40 rounded bg-vx-bg-elevated animate-pulse motion-reduce:animate-none" />
+          <div className="h-8 w-44 rounded bg-vx-bg-elevated animate-pulse motion-reduce:animate-none" />
+        </div>
+        <div className="h-8 w-52 rounded-[8px] bg-vx-bg-elevated animate-pulse motion-reduce:animate-none" />
+        <div className="flex flex-col gap-2.5 pt-1">
+          <div className="h-4 w-full rounded bg-vx-bg-elevated animate-pulse motion-reduce:animate-none" />
+          <div className="h-4 w-11/12 rounded bg-vx-bg-elevated animate-pulse motion-reduce:animate-none" />
+          <div className="h-4 w-3/4 rounded bg-vx-bg-elevated animate-pulse motion-reduce:animate-none" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function HistoryToolbar({
   t,
   query,
   modeFilter,
+  customModes,
   pinnedOnly,
   onSearch,
   onModeChange,
@@ -58,18 +117,29 @@ function HistoryToolbar({
   t: Translate;
   query: string;
   modeFilter: string;
+  customModes: readonly CustomMode[];
   pinnedOnly: boolean;
   onSearch: (q: string) => void;
   onModeChange: (mode: string) => void;
   onPinnedChange: (pinned: boolean) => void;
 }) {
-  const modeOptions = [
+  const baseModeOptions = [
     { value: "", label: t("history.all_modes") },
     { value: "dictation", label: t("settings.modes.dictation") },
     { value: "message", label: t("settings.modes.message") },
     { value: "email", label: t("settings.modes.email") },
     { value: "file", label: t("settings.modes.file") },
+    ...customModes.map((mode) => ({
+      value: formatCustomModeId(mode.id),
+      label: mode.name,
+    })),
   ];
+  const modeOptions =
+    modeFilter &&
+    parseCustomModeId(modeFilter) !== null &&
+    !baseModeOptions.some((opt) => opt.value === modeFilter)
+      ? [...baseModeOptions, { value: modeFilter, label: t("home.custom_modes_btn") }]
+      : baseModeOptions;
 
   const segmentBtn = (active: boolean) =>
     `h-7 px-2.5 rounded-[5px] text-xs font-medium inline-flex items-center justify-center transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-vx-accent-ember ${
@@ -124,11 +194,13 @@ function HistoryToolbar({
 function HistoryEntryCard({
   t,
   item,
+  customModes,
   selected,
   onSelect,
 }: {
   t: Translate;
   item: TranscriptionEntry;
+  customModes: readonly CustomMode[];
   selected: boolean;
   onSelect: () => void;
 }) {
@@ -155,7 +227,7 @@ function HistoryEntryCard({
         )}
       </div>
       <span className="text-xs leading-4 text-vx-text-muted">
-        {buildEntryMeta(item, t)}
+        {buildEntryMeta(item, t, customModes)}
       </span>
     </button>
   );
@@ -174,9 +246,9 @@ function HistoryEditorialReader({
 }: {
   t: Translate;
   selected: TranscriptionEntry | null;
-  readerTab: ReaderTab;
+  readerTab: TranscriptViewTab;
   copied: string | null;
-  onTabChange: (tab: ReaderTab) => void;
+  onTabChange: (tab: TranscriptViewTab) => void;
   onTogglePin: (item: TranscriptionEntry) => void;
   onCopy: (id: string, text: string) => void;
   onReInject: (id: string) => void;
@@ -190,10 +262,16 @@ function HistoryEditorialReader({
     );
   }
 
-  const displayedText =
-    readerTab === "raw"
-      ? selected.text_raw
-      : selected.text_formatted || selected.text_raw;
+  const hasSegments = Boolean(selected.segments && selected.segments.length > 0);
+  const effectiveTab: TranscriptViewTab =
+    readerTab === "timestamps" && !hasSegments ? "formatted" : readerTab;
+  const formattedText = selected.text_formatted || selected.text_raw;
+  const copyText = getTranscriptCopyText({
+    tab: effectiveTab,
+    text: formattedText,
+    rawText: selected.text_raw,
+    segments: selected.segments,
+  });
   const engineLabel = [selected.stt_engine, selected.llm_engine]
     .filter(Boolean)
     .join(" + ");
@@ -203,33 +281,15 @@ function HistoryEditorialReader({
     ? `${durationLabel} \u00b7 ${wordsLabel}`
     : wordsLabel;
 
-  const tabClass = (active: boolean) =>
-    `h-7 px-2.5 rounded-[5px] text-xs font-medium inline-flex items-center justify-center transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-vx-accent-ember ${
-      active
-        ? "bg-vx-bg-elevated text-vx-text-primary shadow-vx-subtle"
-        : "text-vx-text-secondary hover:text-vx-text-primary"
-    }`;
-
   return (
     <div className="bg-vx-bg-surface border border-vx-border-default rounded-[12px] px-4 py-4 sm:px-5 sm:py-[18px] min-h-[220px] md:min-h-0 flex flex-col gap-3.5 min-w-0 overflow-y-auto">
       <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
-        <div className="bg-vx-bg-subtle border border-vx-border-subtle rounded-[8px] p-[3px] flex items-center gap-0.5">
-          <button
-            type="button"
-            aria-pressed={readerTab === "formatted"}
-            onClick={() => onTabChange("formatted")}
-            className={tabClass(readerTab === "formatted")}
-          >
-            {t("history.tab_formatted")}
-          </button>
-          <button
-            type="button"
-            aria-pressed={readerTab === "raw"}
-            onClick={() => onTabChange("raw")}
-            className={tabClass(readerTab === "raw")}
-          >
-            {t("history.tab_raw")}
-          </button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {selected.app_context && (
+            <StatusBadge tone="neutral" label={selected.app_context} />
+          )}
+          {engineLabel && <StatusBadge tone="neutral" label={engineLabel} />}
+          <StatusBadge tone="ember" label={emberMeta} />
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
@@ -252,7 +312,7 @@ function HistoryEditorialReader({
           <Button
             variant="primary"
             size="sm"
-            onClick={() => onCopy(selected.id, displayedText)}
+            onClick={() => onCopy(selected.id, copyText)}
           >
             {copied === selected.id
               ? t("history.copied")
@@ -275,17 +335,15 @@ function HistoryEditorialReader({
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-1.5">
-        {selected.app_context && (
-          <StatusBadge tone="neutral" label={selected.app_context} />
-        )}
-        {engineLabel && <StatusBadge tone="neutral" label={engineLabel} />}
-        <StatusBadge tone="ember" label={emberMeta} />
-      </div>
-
-      <div className="flex-1 whitespace-pre-wrap text-[14.5px] leading-6 text-vx-text-primary select-text">
-        {displayedText}
-      </div>
+      <TranscriptView
+        text={formattedText}
+        rawText={selected.text_raw}
+        segments={selected.segments}
+        activeTab={effectiveTab}
+        onTabChange={onTabChange}
+        showRawTab
+        className="flex-1"
+      />
     </div>
   );
 }
@@ -308,9 +366,13 @@ export function HistoryPanel() {
   const remove = useHistoryStore((s) => s.remove);
   const clear = useHistoryStore((s) => s.clear);
   const togglePin = useHistoryStore((s) => s.togglePin);
+  const customModes = useCustomModesStore((s) => s.modes);
+  const customModesLoaded = useCustomModesStore((s) => s.loaded);
+  const customModesLoading = useCustomModesStore((s) => s.loading);
+  const loadCustomModes = useCustomModesStore((s) => s.load);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [readerTab, setReaderTab] = useState<ReaderTab>("formatted");
+  const [readerTab, setReaderTab] = useState<TranscriptViewTab>("formatted");
   const [copied, setCopied] = useState<string | null>(null);
   const [confirmingClear, setConfirmingClear] = useState(false);
   const [clearing, setClearing] = useState(false);
@@ -319,6 +381,12 @@ export function HistoryPanel() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    if (!customModesLoaded && !customModesLoading) {
+      void loadCustomModes();
+    }
+  }, [customModesLoaded, customModesLoading, loadCustomModes]);
 
   useEffect(() => {
     return () => {
@@ -434,6 +502,7 @@ export function HistoryPanel() {
         t={t}
         query={query}
         modeFilter={modeFilter}
+        customModes={customModes}
         pinnedOnly={pinnedOnly}
         onSearch={(q) => void search(q)}
         onModeChange={(mode) => void setModeFilter(mode)}
@@ -441,7 +510,7 @@ export function HistoryPanel() {
       />
 
       {loading && items.length === 0 ? (
-        <p className="text-sm text-vx-text-muted">{t("history.loading")}</p>
+        <HistoryLoadingSkeleton label={t("history.loading")} />
       ) : error && !loading ? (
         <div className="flex flex-col items-center justify-center gap-3 py-16 text-center">
           <div className="max-w-md space-y-1">
@@ -478,7 +547,7 @@ export function HistoryPanel() {
         <div className="grid grid-cols-1 gap-4 md:grid-cols-[minmax(240px,0.42fr)_minmax(0,0.58fr)] lg:grid-cols-[minmax(0,0.44fr)_minmax(0,0.56fr)] flex-1 min-h-0">
           <div
             className={`flex flex-col gap-2 overflow-y-auto pr-1 max-h-[220px] md:max-h-none transition-opacity ${
-              loading ? "opacity-70" : ""
+              loading ? "opacity-60" : ""
             }`}
           >
             {items.map((item) => (
@@ -486,6 +555,7 @@ export function HistoryPanel() {
                 key={item.id}
                 t={t}
                 item={item}
+                customModes={customModes}
                 selected={selected?.id === item.id}
                 onSelect={() => setSelectedId(item.id)}
               />

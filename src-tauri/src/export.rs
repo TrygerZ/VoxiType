@@ -1,14 +1,16 @@
-//! Writes one transcript per audio file as TXT, DOCX, or PDF.
+//! Writes one transcript per audio file as TXT, DOCX, PDF, SRT, VTT, MD, or JSON.
 
+use std::borrow::Cow;
 use std::fs::OpenOptions;
 use std::io::{Cursor, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use crate::error::{AppError, Result};
+use crate::stt::TranscriptSegment;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -16,6 +18,10 @@ pub enum ExportFormat {
     Txt,
     Docx,
     Pdf,
+    Srt,
+    Vtt,
+    Md,
+    Json,
 }
 
 impl ExportFormat {
@@ -24,11 +30,38 @@ impl ExportFormat {
             Self::Txt => "txt",
             Self::Docx => "docx",
             Self::Pdf => "pdf",
+            Self::Srt => "srt",
+            Self::Vtt => "vtt",
+            Self::Md => "md",
+            Self::Json => "json",
         }
     }
 }
 
+/// Full transcript payload for rich and timestamped multi-format export.
+pub struct RichTranscript<'a> {
+    pub source_path: &'a str,
+    pub text: &'a str,
+    pub segments: Option<&'a [TranscriptSegment]>,
+    pub duration_ms: Option<u64>,
+    pub language: Option<&'a str>,
+    pub include_timestamps: bool,
+}
+
+/// Writes a rich transcript with optional segments and metadata into `dir`.
+pub fn write_transcript_rich(
+    dir: &Path,
+    format: ExportFormat,
+    item: &RichTranscript<'_>,
+) -> Result<PathBuf> {
+    let title = source_title(item.source_path);
+    let bytes = render_rich(format, &title, item)?;
+    write_unique_file(dir, item.source_path, format, &bytes)
+}
+
 const FALLBACK_STEM: &str = "transcript";
+const FALLBACK_CUE_DURATION_MS: u64 = 5_000;
+const MIN_CUE_DURATION_MS: u64 = 1_000;
 const MAX_STEM_CHARS: usize = 150;
 const MAX_NAME_ATTEMPTS: u32 = 999;
 const INVALID_NAME_CHARS: [char; 9] = ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
@@ -45,11 +78,32 @@ pub fn write_transcript(
     format: ExportFormat,
     text: &str,
 ) -> Result<PathBuf> {
-    let title = Path::new(source_path)
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| FALLBACK_STEM.to_string());
-    let bytes = render(format, &title, text)?;
+    let item = RichTranscript {
+        source_path,
+        text,
+        segments: None,
+        duration_ms: None,
+        language: None,
+        include_timestamps: false,
+    };
+    write_transcript_rich(dir, format, &item)
+}
+
+fn source_title(source_path: &str) -> String {
+    source_path
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(FALLBACK_STEM)
+        .to_string()
+}
+
+fn write_unique_file(
+    dir: &Path,
+    source_path: &str,
+    format: ExportFormat,
+    bytes: &[u8],
+) -> Result<PathBuf> {
     let stem = safe_file_stem(source_path);
     let ext = format.extension();
     for attempt in 0..=MAX_NAME_ATTEMPTS {
@@ -60,7 +114,7 @@ pub fn write_transcript(
         let path = dir.join(name);
         match OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(mut file) => {
-                if let Err(e) = file.write_all(&bytes) {
+                if let Err(e) = file.write_all(bytes) {
                     let _ = std::fs::remove_file(&path);
                     return Err(e.into());
                 }
@@ -75,12 +129,176 @@ pub fn write_transcript(
     )))
 }
 
-fn render(format: ExportFormat, title: &str, text: &str) -> Result<Vec<u8>> {
+fn render_rich(format: ExportFormat, title: &str, item: &RichTranscript<'_>) -> Result<Vec<u8>> {
     match format {
-        ExportFormat::Txt => Ok(text.as_bytes().to_vec()),
-        ExportFormat::Docx => render_docx(title, text),
-        ExportFormat::Pdf => Ok(render_pdf(title, text)),
+        ExportFormat::Txt => Ok(format_document_body(item).into_owned().into_bytes()),
+        ExportFormat::Docx => render_docx(title, &format_document_body(item)),
+        ExportFormat::Pdf => Ok(render_pdf(title, &format_document_body(item))),
+        ExportFormat::Srt => Ok(render_cues(item, ',', true).into_bytes()),
+        ExportFormat::Vtt => {
+            Ok(format!("WEBVTT\n\n{}", render_cues(item, '.', false)).into_bytes())
+        }
+        ExportFormat::Md => Ok(render_markdown(title, item).into_bytes()),
+        ExportFormat::Json => render_json(title, item),
     }
+}
+
+// --- Rich & Subtitle Formats ------------------------------------------------
+
+#[derive(Serialize)]
+struct JsonExport<'a> {
+    source: &'a str,
+    language: Option<&'a str>,
+    duration_ms: Option<u64>,
+    text: &'a str,
+    segments: &'a [TranscriptSegment],
+}
+
+fn render_json(title: &str, item: &RichTranscript<'_>) -> Result<Vec<u8>> {
+    let payload = JsonExport {
+        source: title,
+        language: item.language,
+        duration_ms: item.duration_ms,
+        text: item.text,
+        segments: item.segments.unwrap_or(&[]),
+    };
+    serde_json::to_vec_pretty(&payload)
+        .map_err(|e| AppError::internal(format!("JSON export failed: {e}")))
+}
+
+fn format_cue_timecode(ms: u64, decimal_sep: char) -> String {
+    let total_secs = ms / 1_000;
+    let millis = ms % 1_000;
+    let hours = total_secs / 3_600;
+    let mins = (total_secs % 3_600) / 60;
+    let secs = total_secs % 60;
+    format!("{hours:02}:{mins:02}:{secs:02}{decimal_sep}{millis:03}")
+}
+
+fn format_short_timestamp(ms: u64) -> String {
+    let total_secs = ms / 1_000;
+    let hours = total_secs / 3_600;
+    let mins = (total_secs % 3_600) / 60;
+    let secs = total_secs % 60;
+    if hours > 0 {
+        format!("{hours}:{mins:02}:{secs:02}")
+    } else {
+        format!("{mins:02}:{secs:02}")
+    }
+}
+
+fn non_empty_speaker(speaker: Option<&str>) -> Option<&str> {
+    speaker.map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn sanitize_cue_text(text: &str) -> String {
+    text.replace('\r', "")
+        .replace("-->", "->")
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn cue_block(
+    idx: usize,
+    start_ms: u64,
+    end_ms: u64,
+    body: &str,
+    decimal_sep: char,
+    numbered: bool,
+) -> String {
+    let start = format_cue_timecode(start_ms, decimal_sep);
+    let end = format_cue_timecode(end_ms, decimal_sep);
+    if numbered {
+        format!("{idx}\n{start} --> {end}\n{body}")
+    } else {
+        format!("{start} --> {end}\n{body}")
+    }
+}
+
+fn render_single_cue_fallback(
+    item: &RichTranscript<'_>,
+    decimal_sep: char,
+    numbered: bool,
+) -> String {
+    let trimmed = item.text.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let end_ms = item
+        .duration_ms
+        .filter(|&d| d > 0)
+        .unwrap_or(FALLBACK_CUE_DURATION_MS);
+    let body = sanitize_cue_text(trimmed);
+    format!(
+        "{}\n",
+        cue_block(1, 0, end_ms, &body, decimal_sep, numbered)
+    )
+}
+
+fn render_cues(item: &RichTranscript<'_>, decimal_sep: char, numbered: bool) -> String {
+    let segments = item.segments.unwrap_or(&[]);
+    if segments.is_empty() {
+        return render_single_cue_fallback(item, decimal_sep, numbered);
+    }
+    let blocks: Vec<String> = segments
+        .iter()
+        .enumerate()
+        .map(|(idx, seg)| {
+            let end_ms = if seg.end_ms <= seg.start_ms {
+                seg.start_ms.saturating_add(MIN_CUE_DURATION_MS)
+            } else {
+                seg.end_ms
+            };
+            let clean = sanitize_cue_text(seg.text.trim());
+            let body = match non_empty_speaker(seg.speaker.as_deref()) {
+                Some(name) => format!("{name}: {clean}"),
+                None => clean,
+            };
+            cue_block(idx + 1, seg.start_ms, end_ms, &body, decimal_sep, numbered)
+        })
+        .collect();
+    format!("{}\n", blocks.join("\n\n"))
+}
+
+fn render_markdown(title: &str, item: &RichTranscript<'_>) -> String {
+    let segments = item.segments.unwrap_or(&[]);
+    if segments.is_empty() {
+        return format!("# {title}\n\n{}\n", item.text);
+    }
+    let blocks: Vec<String> = segments
+        .iter()
+        .map(|seg| {
+            let ts = format_short_timestamp(seg.start_ms);
+            let text = seg.text.trim();
+            match non_empty_speaker(seg.speaker.as_deref()) {
+                Some(name) => format!("**[{ts}]** *{name}:* {text}"),
+                None => format!("**[{ts}]** {text}"),
+            }
+        })
+        .collect();
+    format!("# {title}\n\n{}\n", blocks.join("\n\n"))
+}
+
+fn format_document_body<'a>(item: &RichTranscript<'a>) -> Cow<'a, str> {
+    let segments = item.segments.unwrap_or(&[]);
+    if !item.include_timestamps || segments.is_empty() {
+        return Cow::Borrowed(item.text);
+    }
+    let lines: Vec<String> = segments
+        .iter()
+        .map(|seg| {
+            let ts = format_short_timestamp(seg.start_ms);
+            let text = seg.text.trim();
+            match non_empty_speaker(seg.speaker.as_deref()) {
+                Some(name) => format!("[{ts}] {name}: {text}"),
+                None => format!("[{ts}] {text}"),
+            }
+        })
+        .collect();
+    Cow::Owned(lines.join("\n"))
 }
 
 /// A Windows-safe file stem from the audio file name.
