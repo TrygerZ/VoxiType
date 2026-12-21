@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-21
+
+### New Features
+- Added Timestamp Mode across all five Speech-to-Text providers: Groq Whisper (`verbose_json` segment parsing), offline `whisper.cpp` (JSON output via `-oj`), ElevenLabs Scribe (word-to-segment grouping by pause and sentence boundaries), Deepgram Nova (utterance timestamps), and OpenAI / Custom OpenAI-Compatible endpoints (`verbose_json` segments).
+- Added sample-counted audio chunk timing offsets and dual-track numbered-segment LLM formatting for file transcription, with strict alignment validation that falls back safely to raw timestamped segments when an LLM alters segment structure while keeping live dictation injection plain-text without timestamps.
+- Added seven transcript export formats for file transcription (`TXT`, `DOCX`, `PDF`, `Markdown`, `SRT`, `VTT`, and `JSON`), with optional `[MM:SS]` timestamps on document formats, standard subtitle cue formatting (`HH:MM:SS,mmm` for SRT and `HH:MM:SS.mmm` for VTT) with blank-line and arrow sanitization, and per-item or bulk export controls.
+- Added Custom Formatting Modes backed by SQLite schema v4 (`custom_modes` table and WAL-truncated, SHA-256-verified `.bak-v3` pre-migration backup): create, edit, and delete modes in Modes settings with five opt-in starter templates (`Meeting Notes`, `Technical Doc`, `LinkedIn / Social`, `Bullet Summary`, and `Casual Indonesian`), an inline `Test Prompt` sandbox against the active LLM provider, transactional cleanup of `active_mode` and per-app rules on deletion, and custom mode selection across Home, App Rules, File Transcription, and History.
+- Added a shared `TranscriptView` reader with a formatted and timestamped (`[MM:SS]`) view toggle across File Transcription result cards and the History Editorial Reader.
+
+### Improvements
+- Persisted timestamped transcript segments (`segments_json`) in History for file transcriptions and live dictation when provided by the STT engine, and extended History mode filtering to custom modes with fallback labels for deleted modes.
+- Expanded English and Indonesian translations across Custom Modes, starter templates, Timestamp Mode controls, `TranscriptView`, and 7-format export options.
+- Expanded automated test coverage to 570 Rust tests and 361 frontend tests across 48 suites.
+
 ## [0.9.0] - 2026-12-18
 
 ### New Features
