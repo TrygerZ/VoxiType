@@ -24,6 +24,8 @@ export function errorCode(err: unknown): string | undefined {
 }
 import type {
   AppInfo,
+  CustomMode,
+  CustomModeInput,
   DeviceInfo,
   DictionaryEntry,
   FileTranscriptionRequest,
@@ -111,6 +113,25 @@ export const deletePerAppMode = (id: number) =>
   invoke<void>("delete_per_app_mode", { id });
 export const getActiveApp = () => invoke<string | null>("get_active_app");
 export const listRunningApps = () => invoke<string[]>("list_running_apps");
+
+// --- Custom Formatting Modes ---
+export const getCustomModes = () => invoke<CustomMode[]>("get_custom_modes");
+export const createCustomMode = (input: CustomModeInput) =>
+  invoke<CustomMode>("create_custom_mode", { input });
+export const updateCustomMode = (id: string, input: CustomModeInput) =>
+  invoke<CustomMode>("update_custom_mode", { id, input });
+export const deleteCustomMode = (id: string) =>
+  invoke<void>("delete_custom_mode", { id });
+export const testCustomModePrompt = (
+  prompt: string,
+  sampleText: string,
+  language: string,
+) =>
+  invoke<string>("test_custom_mode_prompt", {
+    prompt,
+    sampleText,
+    language,
+  });
 
 // --- System ---
 export const getMicrophones = () => invoke<DeviceInfo[]>("get_microphones");
