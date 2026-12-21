@@ -400,6 +400,11 @@ pub(crate) fn validate_mode_id(field: &str, mode_id: &str) -> std::result::Resul
             "{field} must not be empty"
         )));
     }
+    if trimmed != mode_id {
+        return Err(AppError::invalid_input(format!(
+            "{field} must not have leading or trailing whitespace"
+        )));
+    }
     if trimmed.eq_ignore_ascii_case("file") {
         return Err(AppError::invalid_input(format!(
             "{field} cannot use reserved mode 'file'"
@@ -655,6 +660,7 @@ mod tests {
         assert!(validate_setting_value("active_mode", &serde_json::json!("my-custom")).is_ok());
         assert_invalid("active_mode", serde_json::json!(""));
         assert_invalid("active_mode", serde_json::json!("   "));
+        assert_invalid("active_mode", serde_json::json!(" custom:abc "));
         assert_invalid("active_mode", serde_json::json!("bad\nmode"));
         assert_invalid("active_mode", serde_json::json!("x".repeat(65)));
     }

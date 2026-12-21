@@ -103,7 +103,7 @@ impl TranscribeState {
         }
     }
 
-    fn record(&mut self, result: TranscriptionResult, offset_ms: u64) {
+    fn record(&mut self, result: TranscriptionResult, offset_ms: u64, include_timestamps: bool) {
         if !is_resolved_language(&self.language) && is_resolved_language(&result.language) {
             self.language = result.language;
         }
@@ -112,10 +112,12 @@ impl TranscribeState {
         if !text.is_empty() {
             self.parts.push(text.to_string());
         }
-        for mut seg in result.segments {
-            seg.start_ms = seg.start_ms.saturating_add(offset_ms);
-            seg.end_ms = seg.end_ms.saturating_add(offset_ms);
-            self.segments.push(seg);
+        if include_timestamps {
+            for mut seg in result.segments {
+                seg.start_ms = seg.start_ms.saturating_add(offset_ms);
+                seg.end_ms = seg.end_ms.saturating_add(offset_ms);
+                self.segments.push(seg);
+            }
         }
         self.done += 1;
     }
@@ -149,7 +151,7 @@ async fn run_chunk(
         .await
     {
         Ok(result) => {
-            state.record(result, chunk.start_offset_ms);
+            state.record(result, chunk.start_offset_ms, config.include_timestamps);
             on_progress(Progress::Transcribing {
                 done: state.done,
                 total: total.max(state.done),

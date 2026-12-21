@@ -182,6 +182,59 @@ async fn transcribe_audio_chunks_shifts_segments_by_exact_chunk_offset() {
     assert_eq!(raw.segments[3].text, "beta 200");
 }
 
+#[tokio::test]
+async fn transcribe_audio_chunks_drops_segments_when_include_timestamps_is_false() {
+    let (tx, rx) = mpsc::channel(2);
+    tx.send(AudioChunk {
+        samples: vec![0.0; 100],
+        start_offset_ms: 0,
+    })
+    .await
+    .unwrap();
+    drop(tx);
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let raw = transcribe_audio_chunks(
+        rx,
+        Arc::new(ChunkSegmentStt),
+        &SttConfig {
+            language: "en".to_string(),
+            include_timestamps: false,
+            ..Default::default()
+        },
+        &cancel,
+        1,
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        raw.segments.is_empty(),
+        "segments returned unconditionally by Groq/OpenAI must be dropped when include_timestamps is false"
+    );
+
+    let llm = Arc::new(ScriptedLlm::new(vec![
+        "Subject: Update\n\nHi team,\n\nDone.",
+    ]));
+    let out = post_process(
+        &raw,
+        &PostOptions {
+            formatter: Some(llm.clone()),
+            replacements: None,
+            mode: LlmMode::Email,
+        },
+        &AtomicBool::new(false),
+        |_| {},
+    )
+    .await;
+
+    assert!(out.segments.is_empty());
+    assert!(out.llm_issue.is_none());
+    assert_eq!(out.text, "Subject: Update\n\nHi team,\n\nDone.");
+    assert_eq!(*llm.seen_modes.lock().unwrap(), vec![LlmMode::Email]);
+}
+
 #[test]
 fn parse_numbered_segments_enforces_exact_sequence_and_rejects_malformed() {
     let valid = parse_numbered_segments("[0] Hello world.\n[1] Second line.", 2).unwrap();

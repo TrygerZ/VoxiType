@@ -192,7 +192,13 @@ fn non_empty_speaker(speaker: Option<&str>) -> Option<&str> {
 }
 
 fn sanitize_cue_text(text: &str) -> String {
-    text.replace('\r', "").replace("-->", "->")
+    text.replace('\r', "")
+        .replace("-->", "->")
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn cue_block(

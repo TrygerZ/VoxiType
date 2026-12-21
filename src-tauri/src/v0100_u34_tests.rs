@@ -203,3 +203,68 @@ fn document_formats_support_optional_timestamped_rendering() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn srt_and_vtt_strip_blank_lines_inside_multi_paragraph_cues() {
+    let dir = scratch_dir("cue_blank_lines");
+    let multi_para = "Paragraph one.\n\nParagraph two.\r\n\r\n   \nParagraph three.";
+
+    let fallback = RichTranscript {
+        source_path: r"C:\audio\email.wav",
+        text: multi_para,
+        segments: None,
+        duration_ms: Some(9_000),
+        language: Some("en"),
+        include_timestamps: false,
+    };
+    let srt_fb =
+        std::fs::read_to_string(write_transcript_rich(&dir, ExportFormat::Srt, &fallback).unwrap())
+            .unwrap();
+    assert_eq!(
+        srt_fb,
+        "1\n00:00:00,000 --> 00:00:09,000\nParagraph one.\nParagraph two.\nParagraph three.\n"
+    );
+    assert!(!srt_fb.contains("\n\n"));
+
+    let vtt_fb =
+        std::fs::read_to_string(write_transcript_rich(&dir, ExportFormat::Vtt, &fallback).unwrap())
+            .unwrap();
+    assert_eq!(
+        vtt_fb,
+        "WEBVTT\n\n00:00:00.000 --> 00:00:09.000\nParagraph one.\nParagraph two.\nParagraph three.\n"
+    );
+
+    let segs = vec![TranscriptSegment {
+        start_ms: 0,
+        end_ms: 5_000,
+        text: "Line A\n\nLine B --> C".to_string(),
+        raw_text: None,
+        speaker: Some("Host".to_string()),
+    }];
+    let with_segs = RichTranscript {
+        source_path: r"C:\audio\seg_para.wav",
+        text: "Line A Line B",
+        segments: Some(&segs),
+        duration_ms: Some(5_000),
+        language: Some("en"),
+        include_timestamps: true,
+    };
+    let srt_seg = std::fs::read_to_string(
+        write_transcript_rich(&dir, ExportFormat::Srt, &with_segs).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        srt_seg,
+        "1\n00:00:00,000 --> 00:00:05,000\nHost: Line A\nLine B -> C\n"
+    );
+    let vtt_seg = std::fs::read_to_string(
+        write_transcript_rich(&dir, ExportFormat::Vtt, &with_segs).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        vtt_seg,
+        "WEBVTT\n\n00:00:00.000 --> 00:00:05.000\nHost: Line A\nLine B -> C\n"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
