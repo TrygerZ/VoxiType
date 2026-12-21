@@ -605,6 +605,7 @@ fn history_entry(
         character_count: text.chars().count() as i64,
         is_pinned: false,
         app_context: file_name(&request.path),
+        segments: None,
     }
 }
 

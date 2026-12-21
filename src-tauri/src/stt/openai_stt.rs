@@ -126,6 +126,7 @@ impl OpenAiSttEngine {
             confidence: None,
             language: normalize_language(lang_raw),
             duration_ms: duration_ms_from_secs(parsed.duration, sample_count),
+            segments: Vec::new(),
         })
     }
 }

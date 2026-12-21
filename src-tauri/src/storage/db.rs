@@ -14,7 +14,7 @@ use crate::util::MutexExt;
 const SCHEMA_V1: &str = include_str!("schema.sql");
 
 /// Current database schema version.
-pub const CURRENT_SCHEMA_VERSION: u32 = 3;
+pub const CURRENT_SCHEMA_VERSION: u32 = 4;
 
 /// How long a writer waits for a locked database before returning
 /// `SQLITE_BUSY`. A second process or future nested access waits briefly
@@ -39,6 +39,27 @@ const DICTIONARY_UNIQUE_INDEX_SQL: &str = "CREATE UNIQUE INDEX IF NOT EXISTS idx
 /// Suffix appended to the database file name for the pre-v3 backup.
 const PRE_V3_BACKUP_SUFFIX: &str = ".bak-v2";
 
+/// Suffix appended to the database file name for the pre-v4 backup.
+const PRE_V4_BACKUP_SUFFIX: &str = ".bak-v3";
+
+/// Schema v4 additive table and sort index for user-defined formatting modes.
+/// Starter templates are intentionally not pre-seeded.
+const CREATE_CUSTOM_MODES_SQL: &str = "
+CREATE TABLE IF NOT EXISTS custom_modes (
+    id               TEXT PRIMARY KEY,
+    name             TEXT NOT NULL,
+    prompt           TEXT NOT NULL,
+    icon             TEXT NOT NULL DEFAULT 'sparkles',
+    default_language TEXT,
+    sort_order       INTEGER NOT NULL DEFAULT 0,
+    created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    updated_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_custom_modes_sort
+    ON custom_modes(sort_order ASC, created_at ASC);
+";
+
 /// WAL and shared-memory sidecar suffixes. In WAL mode committed rows may live
 /// only in `-wal` until a checkpoint, so a main-file-only copy can be stale or
 /// even table-less (L-9, QA Important-1).
@@ -60,7 +81,7 @@ impl Database {
         let conn = Connection::open(path)?;
         Self::configure(&conn)?;
         if existed {
-            back_up_before_v3_migration(&conn, path)?;
+            back_up_before_migration(&conn, path)?;
         }
         let db = Self {
             conn: Mutex::new(conn),
@@ -133,24 +154,33 @@ impl Database {
     }
 }
 
-/// Copy the database file to a sibling backup before the v3 migration runs.
+/// Copy the database file to a sibling backup before the v3 or v4 migration runs.
 ///
 /// Runs outside the migration transaction: the backup is written as a temp
 /// file and renamed into place, so a crash mid-copy leaves no partial backup.
-/// An existing backup is never overwritten, and databases already at v3 (or
+/// An existing backup is never overwritten, and databases already at v4 (or
 /// with no file, as in `open_in_memory`) are skipped.
 ///
+/// Databases below v3 write `.bak-v2`; v3 databases write `.bak-v3`.
 /// The WAL is checkpointed into the main file first, so the backup holds every
 /// committed row even when the previous process left data only in the `-wal`
 /// sidecar (QA Important-1). Any remaining sidecars are copied alongside it.
-fn back_up_before_v3_migration(conn: &Connection, path: &Path) -> Result<()> {
-    if !path.exists() || get_user_version(conn)? >= DICTIONARY_NOCASE_SCHEMA_VERSION {
+fn back_up_before_migration(conn: &Connection, path: &Path) -> Result<()> {
+    if !path.exists() {
         return Ok(());
     }
-    let backup_path = backup_path_for(path);
+    let version = get_user_version(conn)?;
+    let (suffix, target_label) = if version < DICTIONARY_NOCASE_SCHEMA_VERSION {
+        (PRE_V3_BACKUP_SUFFIX, "v3")
+    } else if version == DICTIONARY_NOCASE_SCHEMA_VERSION {
+        (PRE_V4_BACKUP_SUFFIX, "v4")
+    } else {
+        return Ok(());
+    };
+    let backup_path = backup_path_for(path, suffix);
     if backup_path.exists() {
         tracing::info!(
-            "Pre-v3 database backup already present at {}; keeping existing backup",
+            "Pre-{target_label} database backup already present at {}; keeping existing backup",
             backup_path.display()
         );
         return Ok(());
@@ -160,7 +190,7 @@ fn back_up_before_v3_migration(conn: &Connection, path: &Path) -> Result<()> {
     copy_sidecar(path, &backup_path, WAL_SIDECAR_SUFFIX);
     copy_sidecar(path, &backup_path, SHM_SIDECAR_SUFFIX);
     tracing::info!(
-        "Backed up database to {} before v3 migration",
+        "Backed up database to {} before {target_label} migration",
         backup_path.display()
     );
     Ok(())
@@ -196,12 +226,12 @@ fn sidecar_path(db_path: &Path, suffix: &str) -> PathBuf {
     db_path.with_file_name(file_name)
 }
 
-fn backup_path_for(path: &Path) -> PathBuf {
+fn backup_path_for(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "voxitype.db".to_string());
-    name.push_str(PRE_V3_BACKUP_SUFFIX);
+    name.push_str(suffix);
     path.with_file_name(name)
 }
 
@@ -261,14 +291,40 @@ fn table_exists(conn: &Connection, table_name: &str) -> Result<bool> {
     Ok(count > 0)
 }
 
+fn column_exists(conn: &Connection, table_name: &str, column_name: &str) -> Result<bool> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2",
+        rusqlite::params![table_name, column_name],
+        |r| r.get(0),
+    )?;
+    Ok(count > 0)
+}
+
 fn apply_migration_step(conn: &Connection, target_version: u32) -> Result<()> {
     match target_version {
         2 => migrate_to_v2(conn),
         3 => migrate_to_v3(conn),
+        4 => migrate_to_v4(conn),
         _ => Err(crate::error::AppError::storage(format!(
             "Unsupported database migration step: {target_version}"
         ))),
     }
+}
+
+/// Migration v4: add nullable `segments_json` to transcriptions and create
+/// `custom_modes` plus its sort index.
+fn migrate_to_v4(conn: &Connection) -> Result<()> {
+    // Explicit guard: isolated unit tests may omit the transcriptions table.
+    if table_exists(conn, "transcriptions")?
+        && !column_exists(conn, "transcriptions", "segments_json")?
+    {
+        conn.execute(
+            "ALTER TABLE transcriptions ADD COLUMN segments_json TEXT",
+            [],
+        )?;
+    }
+    conn.execute_batch(CREATE_CUSTOM_MODES_SQL)?;
+    Ok(())
 }
 
 /// Migration v3: deduplicate dictionary words case-insensitively, then

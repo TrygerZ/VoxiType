@@ -712,6 +712,7 @@ pub fn build_stt_config_for_language_with_auto_all(
         initial_prompt,
         hotwords,
         temperature: 0.0,
+        include_timestamps: false,
     }
 }
 
@@ -802,6 +803,7 @@ pub(crate) fn build_dictation_history_entry(
         character_count,
         is_pinned: false,
         app_context: active_app,
+        segments: None,
     }
 }
 

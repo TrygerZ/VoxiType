@@ -922,6 +922,7 @@ pub async fn test_whisper_cpp(
         initial_prompt: None,
         hotwords: Vec::new(),
         temperature: 0.0,
+        include_timestamps: false,
     };
     let silence = vec![0.0; 16_000];
     engine.transcribe(&silence, &config).await.map(|_| ())

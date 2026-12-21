@@ -181,6 +181,7 @@ impl DeepgramSttEngine {
             confidence,
             language: normalize_language(lang_raw),
             duration_ms,
+            segments: Vec::new(),
         })
     }
 }

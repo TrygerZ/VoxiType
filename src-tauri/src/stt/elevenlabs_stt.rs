@@ -114,6 +114,7 @@ impl ElevenLabsSttEngine {
             confidence: parsed.language_probability.map(|p| p.clamp(0.0, 1.0)),
             language: normalize_language(lang_raw),
             duration_ms: duration_ms_from_samples(sample_count),
+            segments: Vec::new(),
         })
     }
 }

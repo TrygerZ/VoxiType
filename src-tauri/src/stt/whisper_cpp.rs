@@ -71,6 +71,7 @@ impl WhisperCppEngine {
             confidence: None,
             language: normalize_language(&config.language),
             duration_ms,
+            segments: Vec::new(),
         })
     }
 }
@@ -427,6 +428,7 @@ mod tests {
                     initial_prompt: None,
                     hotwords: Vec::new(),
                     temperature: 0.0,
+                    include_timestamps: false,
                 },
             )
             .await
@@ -611,6 +613,7 @@ done
             initial_prompt: None,
             hotwords: Vec::new(),
             temperature: 0.0,
+            include_timestamps: false,
         }
     }
 
