@@ -1,8 +1,12 @@
 # Offline Dictation with whisper.cpp
 
-This guide configures VoxiType to transcribe with a local
-`whisper-cli` binary and a local GGML model file. Groq is not used for
-speech-to-text in this mode.
+This guide configures VoxiType to transcribe locally with whisper.cpp. Cloud
+providers are not used for speech-to-text in this mode. Two setups exist:
+
+| Setup | Platforms | What you provide |
+| --- | --- | --- |
+| Managed (recommended) | Windows x64 (CPU or CUDA 12.4), Windows ARM64, Linux x64 and ARM64 | Nothing. VoxiType downloads the runtime and model. |
+| Bring Your Own `whisper-cli` | All platforms, required on macOS and for Vulkan | A `whisper-cli` binary and a GGML model file |
 
 A fully offline setup also needs the LLM engine set to `Off`, `Rule-based`,
 or local `Ollama`, with translation disabled unless the selected translator is
@@ -12,13 +16,39 @@ Sources checked: the official whisper.cpp README and CLI help document:
 - https://github.com/ggml-org/whisper.cpp
 - https://github.com/ggml-org/whisper.cpp/blob/master/examples/cli/README.md
 
-## Quick setup path
+## Managed setup (Offline Model Manager)
 
-On first launch, choose `Offline whisper.cpp` in the VoxiType setup wizard.
-If the app is already configured, open `Settings -> STT` and switch
-`Transcription engine` to `Offline whisper.cpp`.
+On first launch, choose `Offline Local` in the setup wizard STT step. If the
+app is already configured, open `Settings -> STT` and select `Offline Local`.
 
-VoxiType needs two local paths:
+1. Pick an accelerator: `CPU`, or `CUDA` on Windows x64 with an NVIDIA GPU.
+2. Download the `whisper-server` runtime (official whisper.cpp `b5907` build).
+3. Download a model and click `Activate`. `Large v3 Turbo (Q5_0)` is
+   recommended; `Tiny` and `Base` suit low-end hardware.
+4. Set `Language` and `Threads`, then dictate.
+
+Behavior:
+
+- Downloads resume after interruption, are verified against pinned SHA-256
+  checksums, and are refused when free disk space is too low. One download runs
+  at a time and can be cancelled.
+- Files live under `{data directory}/offline/runtimes/` and
+  `{data directory}/offline/models/`. Changing the data directory copies them
+  on the next restart, so large models may slow that restart.
+- VoxiType starts `whisper-server` on demand, bound to `127.0.0.1` only, and
+  keeps the model loaded between dictations. The status bar shows the port,
+  `Idle auto-unload` (`Never`, `5`, `15`, `30`, or `60` minutes) stops it after
+  inactivity, and `Stop Server` stops it immediately. The server also stops
+  when VoxiType exits.
+- Deleting a model or runtime asks for confirmation first.
+
+On macOS (Metal) and for Vulkan, no official prebuilt archive exists. Use the
+Bring Your Own setup below.
+
+## Bring Your Own whisper-cli
+
+Expand `Advanced: Bring Your Own whisper-cli` in `Settings -> STT` (or the
+onboarding STT step) and turn on manual mode. VoxiType needs two local paths:
 
 | Field | Choose this file |
 | --- | --- |
@@ -145,7 +175,7 @@ If this works, the binary and model are usable.
 
 Use either the first-run setup wizard or `Settings -> STT`.
 
-1. Set `Transcription engine` to `Offline whisper.cpp`.
+1. Select `Offline Local` and expand `Advanced: Bring Your Own whisper-cli`.
 2. Set `whisper-cli path`.
    - Click `Browse` and choose `whisper-cli.exe` or `whisper-cli`.
    - Use `whisper-cli` only if it is already available in `PATH`.
@@ -197,4 +227,7 @@ translation disabled unless the selected translation path is local.
 | Test is slow the first time | This is normal; the model is loaded from disk. |
 | Test passes but dictation is empty | Speak longer than one second, select the right microphone in `Settings -> Audio`, and check input volume. |
 | Wrong language | Pick `Bahasa Indonesia` or `English` instead of auto-detect. |
-| Fully offline still contacts cloud | Set STT to `Offline whisper.cpp`, set LLM to `Off`, `Rule-based`, or local `Ollama`, and disable cloud translation. |
+| Fully offline still contacts cloud | Set STT to `Offline Local`, set LLM to `Off`, `Rule-based`, or local `Ollama`, and disable cloud translation. |
+| `Not enough disk space` during download | Free disk space on the data-directory drive, then click `Retry`. |
+| Download fails checksum verification | Click `Retry`; the partial file is discarded and downloaded again. |
+| Managed server does not start | Click `Stop Server`, re-download the runtime, or switch to the Bring Your Own setup. |

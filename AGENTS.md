@@ -11,7 +11,8 @@
 | Storage | SQLite 3.54.1 via rusqlite 0.43.0 | src-tauri/src/storage/ |
 | Audio | cpal + rubato; symphonia 0.6.1 for file decode; generation-guarded onboarding microphone meter | src-tauri/src/audio/ |
 | VAD | None; block-level noise gate + post-hoc voice check (no VAD module) | src-tauri/src/audio/capture.rs |
-| STT | Groq Whisper (REST primary) + whisper.cpp (external CLI) | src-tauri/src/stt/ |
+| STT | Cloud providers (Groq, ElevenLabs, Deepgram, OpenAI, Custom OpenAI-Compatible) + whisper.cpp (app-managed loopback `whisper-server` or BYO `whisper-cli`) | src-tauri/src/stt/ |
+| Offline Manager | Pinned whisper.cpp `b5907` runtime and GGML model manifest, resumable SHA-256-verified downloader, safe zip/tar.gz extractor | src-tauri/src/offline/, src-tauri/src/commands/offline.rs |
 | LLM | Ollama Qwen2.5 3B, Groq Llama 3.1 8B, rule-based fallback, Off mode | src-tauri/src/llm/ |
 | Dictionary | Word/replacement pairs with hotword boosting | src-tauri/src/storage/dictionary.rs |
 | Snippets | Trigger phrase expansion | src-tauri/src/storage/snippets.rs |
@@ -73,7 +74,7 @@ All code in this project must follow **Clean Code** principles:
 | Rust build check | rtk cargo check (in src-tauri/) |
 | Rust single test | rtk cargo test test_name |
 
-## IPC Commands (57 total across 9 modules)
+## IPC Commands (70 total across 12 modules)
 Commands are registered in `src-tauri/src/commands/mod.rs` and exposed via `lib.rs`.
 
 | Module | Commands |
@@ -84,14 +85,17 @@ Commands are registered in `src-tauri/src/commands/mod.rs` and exposed via `lib.
 | `dictionary` | `get_dictionary`, `add_dictionary_word`, `update_dictionary_word`, `set_dictionary_active`, `delete_dictionary_word`, `export_dictionary`, `import_dictionary` |
 | `snippets` | `get_snippets`, `add_snippet`, `set_snippet_active`, `delete_snippet` |
 | `per_app` | `get_per_app_modes`, `set_per_app_mode`, `delete_per_app_mode`, `get_active_app`, `list_running_apps` |
-| `misc` | `get_microphones`, `set_hotkey`, `get_app_info`, `check_updates`, `open_url`, `reveal_floating_widget`, `reset_widget_idle_timer`, `ack_widget_hide`, `ack_widget_reveal`, `pick_setup_file`, `set_whisper_cpp_paths`, `pick_data_directory`, `set_data_directory`, `restrict_data_directory`, `get_data_directory`, `restart_app`, `test_groq_api`, `test_ollama`, `test_whisper_cpp`, `set_mic_meter` |
+| `custom_modes` | `get_custom_modes`, `create_custom_mode`, `update_custom_mode`, `delete_custom_mode`, `test_custom_mode_prompt` |
+| `providers` | `test_stt_provider`, `test_llm_provider`, `fetch_llm_models` |
+| `offline` | `get_offline_catalog`, `download_offline_item`, `cancel_offline_download`, `delete_offline_item`, `activate_offline_item`, `stop_whisper_server` |
+| `misc` | `get_microphones`, `set_hotkey`, `get_app_info`, `check_updates`, `open_url`, `reveal_floating_widget`, `reset_widget_idle_timer`, `ack_widget_hide`, `ack_widget_reveal`, `pick_setup_file`, `set_whisper_cpp_paths`, `pick_data_directory`, `set_data_directory`, `restrict_data_directory`, `get_data_directory`, `restart_app`, `test_groq_api`, `test_whisper_cpp`, `set_mic_meter` |
 | `stats` | `get_usage_stats` |
 | `file_transcription` | `pick_audio_files`, `register_dropped_audio_files`, `remove_queued_audio_file`, `clear_queued_audio_files`, `transcribe_file`, `cancel_file_transcription`, `pick_export_directory`, `export_transcripts` |
 
 ## Critical Files
 - `src-tauri/src/main.rs` - Tauri entry, plugin registration
 - `src-tauri/src/lib.rs` - Module declarations, AppStateInner, Tauri builder setup
-- `src-tauri/src/commands/mod.rs` - IPC handler registration (57 commands)
+- `src-tauri/src/commands/mod.rs` - IPC handler registration (70 commands)
 - `src-tauri/src/export.rs` - Transcript export writers (TXT, DOCX via `zip`, hand-written PDF with built-in Helvetica and defined CP1252 WinAnsi mappings)
 - `src-tauri/src/pipeline/state_machine.rs` - Idle→Recording→Processing→Error (Error→Recording)
 - `src-tauri/src/pipeline/batch.rs` - run_batch: STT → LLM → translate → replacements → snippets → injection
@@ -99,12 +103,15 @@ Commands are registered in `src-tauri/src/commands/mod.rs` and exposed via `lib.
 - `src-tauri/src/commands/file_transcription.rs` - File transcription command: retains non-empty partial transcripts after decode failures and returns completed results when history insertion fails
 - `src-tauri/src/audio/file_decode.rs` - symphonia decode to 16 kHz mono, silence-aware chunk splitting, 60-minute cap.
 - `src-tauri/src/audio/meter.rs` - generation-guarded onboarding microphone capture state.
-- `src-tauri/src/stt/mod.rs` - SttEngine trait + factory (Groq + whisper.cpp)
+- `src-tauri/src/stt/mod.rs` - SttEngine trait + factory (cloud providers, whisper.cpp CLI, managed whisper-server)
+- `src-tauri/src/stt/whisper_server.rs` - Managed loopback `whisper-server` supervisor: lazy start on `127.0.0.1`, health polling, idle unload, and `stop()`/`shutdown()` that reap both running and cold-starting children
+- `src-tauri/src/offline/` - `manifest.rs` (pinned runtime/model URLs and SHA-256), `downloader.rs` (resumable `.part` downloads, disk-space check, path-safe extraction)
+- `src-tauri/src/commands/offline.rs` - Offline catalog, download, cancel, delete, activate, and server stop commands; model activation keeps `byo_cli` when no managed runtime is installed
 - `src-tauri/src/llm/mod.rs` - LlmFormatter trait + factory with FallbackFormatter
 - `src-tauri/src/storage/db.rs` - SQLite schema migrations (current schema v3) + pre-migration backup
-- `src-tauri/src/events.rs` - Event emitters (state_changed, transcription_complete, transcription_error, audio_level, notice, file_transcription_progress, navigate, floating_widget_hide_requested, floating_widget_reveal_requested, theme_changed)
+- `src-tauri/src/events.rs` - Event emitters (state_changed, transcription_complete, transcription_error, audio_level, notice, file_transcription_progress, navigate, floating_widget_hide_requested, floating_widget_reveal_requested, theme_changed, offline_download_progress)
 - `src-tauri/src/crypto.rs` - AES-256-GCM API key encryption
-- `src-tauri/src/data_dir.rs` - Data-directory marker resolution, validation, and copy-on-migrate
+- `src-tauri/src/data_dir.rs` - Data-directory marker resolution, validation, and copy-on-migrate (offline assets staged before the DB/key commit, with full rollback on failure)
 - `src-tauri/src/data_dir_acl.rs` - Windows ACL validation and one-click restriction for custom data directories
 - `src-tauri/src/util.rs` - Shared HTTP client, retry/backoff, and atomic file writes
 - `src-tauri/src/error.rs` - Unified AppError with typed ErrorCode
@@ -120,7 +127,7 @@ Commands are registered in `src-tauri/src/commands/mod.rs` and exposed via `lib.
 | `ui/` | Button, IconButton, Input, Keycap, Select, StatusBadge, Switch, Toast, AclRestrictPrompt |
 | `common/` | FloatingDock, HomeView, PanelHeader, WpmHalfRing |
 | `floating-widget/` | FloatingWidget, Waveform |
-| `settings/` | SettingsLayout, SettingsPanel, GeneralTab, AudioTab, STTTab, LLMTab, ModesTab, PerAppTab, ShortcutsTab, AboutTab, HotkeyRecorder |
+| `settings/` | SettingsLayout, SettingsPanel, GeneralTab, AudioTab, STTTab, OfflineModelManager, LLMTab, ModesTab, PerAppTab, ShortcutsTab, AboutTab, HotkeyRecorder |
 | `history/` | HistoryPanel |
 | `dictionary/` | DictionaryPanel, SnippetsPanel |
 | `file-transcription/` | FileTranscriptionPanel, FileQueueItem |
@@ -145,6 +152,11 @@ Commands are registered in `src-tauri/src/commands/mod.rs` and exposed via `lib.
 | `whisper_cpp_binary_path` | string | Path to whisper-cli executable |
 | `whisper_cpp_model_path` | string | Path to GGML model file (e.g. ggml-base.bin) |
 | `whisper_cpp_threads` | number | Thread count for whisper.cpp (default: 4) |
+| `whisper_cpp_mode` | string | "managed_server" (app-managed `whisper-server`) or "byo_cli" (manual `whisper-cli`) |
+| `whisper_server_idle_unload_minutes` | number | Idle minutes before the managed server unloads (0 disables) |
+| `whisper_server_runtime_id` | string | Active managed runtime ID |
+| `whisper_server_model_id` | string | Active managed model ID |
+| `whisper_server_binary_path`, `whisper_server_binary_token`, `whisper_server_model_path` | string | Backend-written anchored paths and protected binary token; re-sealed after data-directory migration |
 | `telemetry` | bool | Opt-in local usage statistics |
 | `per_app_mode` | bool | Enable per-app mode routing |
 | `hotkey` | HotkeyConfig | Global hotkey key + modifiers |
@@ -159,7 +171,7 @@ Commands are registered in `src-tauri/src/commands/mod.rs` and exposed via `lib.
 | `auto_start` | bool | Launch VoxiType at sign-in (Windows Run key, macOS LaunchAgent, Linux XDG autostart) |
 | `auto_update` | bool | Check for updates automatically |
 
-Data-directory selection is not a key-value setting. The marker file `data_dir.txt` lives in the default app-data directory; it stores JSON `current`/`pending` paths, while plain-path markers remain supported for backward compatibility. On first use, migration copies the active previous directory's DB, `master.key`, and logs; DB/key copies use SHA-256 verification and atomic rename. Remote, removable, and UNC targets are rejected. A selected directory takes effect after restart.
+Data-directory selection is not a key-value setting. The marker file `data_dir.txt` lives in the default app-data directory; it stores JSON `current`/`pending` paths, while plain-path markers remain supported for backward compatibility. On first use, migration copies the active previous directory's DB, `master.key`, logs, and `offline/` (`runtimes/` and `models/`, skipping `downloads/*.part`, preserving Unix executable bits); DB/key copies use SHA-256 verification and atomic rename. Remote, removable, and UNC targets are rejected. A selected directory takes effect after restart.
 
 A custom directory is rejected when its DACL grants write access to any principal other than the current user, SYSTEM, Administrators, or CREATOR OWNER. `FILE_GENERIC_WRITE` carries `READ_CONTROL` and `SYNCHRONIZE`, so read grants such as `BUILTIN\Users:(RX)` are rejected too, by design: the database and wrapped key must not be readable by other local accounts. Every fresh folder on a non-system drive inherits `Authenticated Users:(M)` and `Users:(RX)` from the volume root, so the picker fails there by default. `restrict_data_directory` offers the repair: it resets the DACL, then grants the current user, SYSTEM, and Administrators, recursively. The repair must stay recursive and must give each trustee both an `(OI)(CI)` entry and a bare `F` entry, because `(OI)(CI)` never applies to an existing file and a non-recursive run leaves every existing file with an empty DACL.
 
@@ -176,6 +188,7 @@ A custom directory is rejected when its DACL grants write access to any principa
 | `file_transcription_progress` | `{ stage: "transcribing"\|"formatting", done, total }` | File job progress; `total` is 0 when the file reports no duration |
 | `notice` | `{ code, message }` | User-visible notice; `code` identifies the notice and `message` provides fallback text |
 | `theme_changed` | `{ theme }` | Synchronized theme preference broadcast to secondary windows |
+| `offline_download_progress` | `{ item_id, kind, downloaded_bytes, total_bytes, speed_bps, status, error? }` | Offline runtime or model download progress |
 
 ## Architecture Rules
 1. **Modules = traits + factories** - SttEngine, LlmFormatter, TextInjector

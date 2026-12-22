@@ -28,7 +28,7 @@ Releases are unsigned. Windows users will see a SmartScreen warning on first ins
 - **File Transcription** - Queue up to 20 audio files from multiple folders via native picker or drag-and-drop (MP3, WAV, M4A, AAC, FLAC, OGG; 60 minutes each) with per-file progress, partial-result recovery, and concurrent dictation support
 - **Transcript Export** - Save one TXT, Word (DOCX), or PDF file per audio file; existing files are never overwritten
 - **Cloud Transcription** - Groq Whisper API (whisper-large-v3-turbo)
-- **Offline Transcription** - Local whisper.cpp with GGML models (see [docs/offline-whisper-cpp.md](docs/offline-whisper-cpp.md))
+- **Offline Transcription** - 1-click Offline Model Manager downloads pinned GGML models and official whisper.cpp `whisper-server` runtimes (Windows x64 CPU/CUDA, Windows ARM64, Linux x64/ARM64), runs an app-managed loopback server with idle auto-unload, and keeps a manual `whisper-cli` path as an advanced option (see [docs/offline-whisper-cpp.md](docs/offline-whisper-cpp.md))
 - **AI-Powered Formatting** - Off/pass-through, rule-based cleanup, local Ollama (Qwen2.5 3B) with local connection check, or Groq cloud (Llama 3.1 8B)
 - **History & Editorial Reader** - Two-column split view with FTS5 search, mode filter, All/Pinned toggle, Formatted vs Raw STT tabs, JSON/CSV export, and configurable retention (30, 90, 180 days, or Forever)
 - **Global Hotkey** - Start and stop recording from any application
@@ -91,7 +91,7 @@ Releases are unsigned. Windows users will see a SmartScreen warning on first ins
 - Node.js 20+
 - Rust 1.90+
 - Groq API key for cloud transcription ([sign up for free](https://console.groq.com/))
-- Optional for offline mode: whisper-cli binary + GGML model
+- Optional for offline mode: none on Windows and Linux (the Offline Model Manager downloads the runtime and model); on macOS, a Homebrew or self-built `whisper-cli` binary + GGML model
 
 ## Getting Started
 
@@ -191,7 +191,7 @@ User presses hotkey
 
 ### IPC Surface
 
-VoxiType exposes **57 Tauri commands** organized into 9 modules:
+VoxiType exposes **70 Tauri commands** organized into 12 modules:
 
 | Module | Commands |
 |--------|----------|
@@ -201,7 +201,10 @@ VoxiType exposes **57 Tauri commands** organized into 9 modules:
 | `dictionary` | `get_dictionary`, `add_dictionary_word`, `update_dictionary_word`, `set_dictionary_active`, `delete_dictionary_word`, `export_dictionary`, `import_dictionary` |
 | `snippets` | `get_snippets`, `add_snippet`, `set_snippet_active`, `delete_snippet` |
 | `per_app` | `get_per_app_modes`, `set_per_app_mode`, `delete_per_app_mode`, `get_active_app`, `list_running_apps` |
-| `misc` | `get_microphones`, `set_hotkey`, `get_app_info`, `check_updates`, `open_url`, `reveal_floating_widget`, `reset_widget_idle_timer`, `ack_widget_hide`, `ack_widget_reveal`, `pick_setup_file`, `set_whisper_cpp_paths`, `pick_data_directory`, `set_data_directory`, `restrict_data_directory`, `get_data_directory`, `restart_app`, `test_groq_api`, `test_ollama`, `test_whisper_cpp`, `set_mic_meter` |
+| `custom_modes` | `get_custom_modes`, `create_custom_mode`, `update_custom_mode`, `delete_custom_mode`, `test_custom_mode_prompt` |
+| `providers` | `test_stt_provider`, `test_llm_provider`, `fetch_llm_models` |
+| `offline` | `get_offline_catalog`, `download_offline_item`, `cancel_offline_download`, `delete_offline_item`, `activate_offline_item`, `stop_whisper_server` |
+| `misc` | `get_microphones`, `set_hotkey`, `get_app_info`, `check_updates`, `open_url`, `reveal_floating_widget`, `reset_widget_idle_timer`, `ack_widget_hide`, `ack_widget_reveal`, `pick_setup_file`, `set_whisper_cpp_paths`, `pick_data_directory`, `set_data_directory`, `restrict_data_directory`, `get_data_directory`, `restart_app`, `test_groq_api`, `test_whisper_cpp`, `set_mic_meter` |
 | `stats` | `get_usage_stats` |
 | `file_transcription` | `pick_audio_files`, `register_dropped_audio_files`, `remove_queued_audio_file`, `clear_queued_audio_files`, `transcribe_file`, `cancel_file_transcription`, `pick_export_directory`, `export_transcripts` |
 
@@ -219,6 +222,7 @@ VoxiType exposes **57 Tauri commands** organized into 9 modules:
 | `file_transcription_progress` | `{ stage: "transcribing"\|"formatting", done, total }` | File job progress; `total` is 0 when the file reports no duration |
 | `notice` | `{ code, message }` | User-visible notice; `code` identifies the notice and `message` provides fallback text |
 | `theme_changed` | `{ theme }` | Synchronized theme preference broadcast to secondary windows |
+| `offline_download_progress` | `{ item_id, kind, downloaded_bytes, total_bytes, speed_bps, status, error? }` | Offline runtime or model download progress (`downloading`, `verifying`, `extracting`, terminal states) |
 
 ## Project Structure
 
@@ -236,14 +240,14 @@ src/                  # React frontend
 │   └── ErrorBoundary.tsx # Top-level React error boundary
 ├── hooks/               # useTauriEvents (backend event subscriptions)
 ├── lib/                 # tauri.ts (typed invoke/listen), i18n.ts (EN/ID), theme.ts
-├── stores/              # Zustand: appStore, settingsStore, historyStore, dictionaryStore, snippetStore, statsStore, fileTranscriptionStore, toastStore
+├── stores/              # Zustand: appStore, settingsStore, historyStore, dictionaryStore, snippetStore, statsStore, fileTranscriptionStore, offlineStore, toastStore
 ├── styles/              # index.css (Tailwind 4, Warm Obsidian Dark & Warm Paper Light matte tokens, motion)
 └── types/               # app.ts, events.ts
 
 src-tauri/src/        # Rust backend
 ├── active_window.rs  # Per-app mode detection via Win32 API
 ├── audio/            # Audio capture (cpal) + resampler (rubato) + file decode (symphonia)
-├── commands/         # Tauri IPC handlers (57 commands across 9 modules + runtime helpers)
+├── commands/         # Tauri IPC handlers (70 commands across 12 modules + runtime helpers)
 ├── crypto.rs         # AES-256-GCM API key encryption
 ├── data_dir.rs       # Data directory marker resolution, validation, copy-on-migrate
 ├── data_dir_acl.rs   # Windows ACL validation and one-click restriction for custom data directories
@@ -255,6 +259,7 @@ src-tauri/src/        # Rust backend
 ├── llm/              # LLM formatting (Ollama, Groq, rule-based, fallback chain)
 ├── logging.rs        # tracing to stderr + daily files (14-file retention, attached after data directory resolution)
 ├── main.rs           # Tauri entry point
+├── offline/          # Pinned runtime/model manifest, resumable SHA-256-verified downloader, safe archive extractor
 ├── overlay.rs        # Floating widget window control + position persistence
 ├── pipeline/         # State machine orchestrator + batch processing + file transcription job
 ├── sound.rs          # Optional recording sound cues (start/stop tones)
@@ -266,7 +271,7 @@ src-tauri/src/        # Rust backend
 │   ├── snippets.rs   # SnippetRepository (trigger expansion)
 │   ├── per_app_modes.rs # PerAppModeRepository
 │   └── stats.rs      # StatsRepository (local-date usage totals)
-├── stt/              # Speech-to-text (Groq Whisper + whisper.cpp)
+├── stt/              # Speech-to-text providers, whisper.cpp CLI, and managed loopback whisper-server supervisor
 ├── tray/             # System tray icon + context menu
 ├── updater.rs        # GitHub Releases version checker
 └── util.rs           # Shared HTTP client, retry/backoff, and atomic file writes
@@ -286,6 +291,10 @@ Settings are stored as key-value pairs in SQLite, JSON-encoded. Key settings:
 | `whisper_cpp_binary_path` | string | Path to whisper-cli executable |
 | `whisper_cpp_model_path` | string | Path to GGML model file |
 | `whisper_cpp_threads` | number | Thread count for whisper.cpp (default: 4) |
+| `whisper_cpp_mode` | string | "managed_server" (app-managed `whisper-server`) or "byo_cli" (manual `whisper-cli`) |
+| `whisper_server_idle_unload_minutes` | number | Idle minutes before the managed server unloads (0 disables) |
+| `whisper_server_runtime_id` | string | Active managed runtime ID from the offline catalog |
+| `whisper_server_model_id` | string | Active managed model ID from the offline catalog |
 | `llm_engine` | string | "off", "ollama", "groq", "rule_based" |
 | `llm_model` | string | Model name for selected engine |
 | `active_mode` | string | "dictation", "message", "email", or custom |
@@ -307,7 +316,7 @@ Settings are stored as key-value pairs in SQLite, JSON-encoded. Key settings:
 | `auto_start` | bool | Launch VoxiType at sign-in (Windows Run key, macOS LaunchAgent, Linux XDG autostart) |
 | `auto_update` | bool | Check for updates automatically |
 
-Data directory selection uses a marker file (`data_dir.txt`) in the default app-data directory. On first use, migration copies the active previous directory's DB, `master.key`, and logs. DB and key copies use SHA-256 verification and atomic rename. Remote, removable, and UNC targets are rejected. Custom directories must not grant other local accounts read, write, or control access; rejected directories report the offending account. Legacy unencrypted `master.key` files are accepted only in the default directory. Log files retain 14 daily files under the active data directory. Selected directory takes effect after restart.
+Data directory selection uses a marker file (`data_dir.txt`) in the default app-data directory. On first use, migration copies the active previous directory's DB, `master.key`, logs, and downloaded offline runtimes and models (partial downloads are skipped). DB and key copies use SHA-256 verification and atomic rename. Remote, removable, and UNC targets are rejected. Custom directories must not grant other local accounts read, write, or control access; rejected directories report the offending account. Legacy unencrypted `master.key` files are accepted only in the default directory. Log files retain 14 daily files under the active data directory. Selected directory takes effect after restart.
 
 ## Offline STT Setup
 
