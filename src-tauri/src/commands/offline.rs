@@ -425,7 +425,8 @@ pub fn activate_offline_item_inner(state: &AppStateInner, kind: &str, id: &str) 
                 )));
             }
             let clean_model = clean_canonical_str(&model_path, "offline model")?;
-            persist_active_model(state, manifest.id, &clean_model, true)
+            let has_runtime = active_runtime_installed(state, &SettingsManager::new(&state.db));
+            persist_active_model(state, manifest.id, &clean_model, has_runtime)
         }
         other => Err(AppError::invalid_input(format!(
             "Unknown offline item kind '{other}'"

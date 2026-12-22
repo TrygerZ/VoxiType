@@ -482,3 +482,96 @@ fn ensure_restartable_blocks_during_active_offline_download_unless_forced() {
     assert_eq!(err.code, ErrorCode::WorkInProgress);
     assert!(ensure_restartable(&pipeline, &jobs, &downloads, true).is_ok());
 }
+
+#[test]
+fn failed_offline_migration_rolls_back_db_key_and_staging_for_clean_retry() {
+    let root = unique_temp_dir("migration_rollback");
+    let source_dir = root.join("source");
+    let target_dir = root.join("target");
+    fs::create_dir_all(source_dir.join("data")).unwrap();
+    fs::create_dir_all(&target_dir).unwrap();
+
+    let rt = current_platform_runtime();
+    let _master_key = crate::crypto::get_master_key(&source_dir, &source_dir).unwrap();
+    let source_db_path = source_dir.join("data").join("voxitype.db");
+    {
+        let source_db = Database::open(&source_db_path).unwrap();
+        SettingsManager::new(&source_db)
+            .set("stt_language", &"en")
+            .unwrap();
+    }
+    seed_runtime_binary(&source_dir, rt.id, rt.binary_name);
+    seed_model_file(&source_dir, "ggml-base.bin");
+
+    // Place a regular file at target_dir/offline so offline promotion fails deterministically.
+    let blocker = target_dir.join("offline");
+    fs::write(&blocker, b"NOT-A-DIRECTORY").unwrap();
+
+    let fallback_dir = data_dir::migrate_data_if_needed(&source_dir, &target_dir);
+    assert_eq!(
+        fallback_dir, source_dir,
+        "failed offline migration must fall back to source_dir"
+    );
+    assert!(
+        !target_dir.join("data").join("voxitype.db").exists(),
+        "target DB must be rolled back on offline migration failure"
+    );
+    assert!(
+        !target_dir.join("master.key").exists(),
+        "target master.key must be rolled back on offline migration failure"
+    );
+    let leftover_staging = fs::read_dir(&target_dir)
+        .unwrap()
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().starts_with("offline.tmp-"));
+    assert!(
+        !leftover_staging,
+        "temporary offline staging directory must be cleaned up on failure"
+    );
+
+    // Update source DB after the failed attempt, remove the blocker, and retry.
+    {
+        let source_db = Database::open(&source_db_path).unwrap();
+        SettingsManager::new(&source_db)
+            .set("stt_language", &"ja")
+            .unwrap();
+    }
+    fs::remove_file(&blocker).unwrap();
+
+    let migrated_dir = data_dir::migrate_data_if_needed(&source_dir, &target_dir);
+    assert_eq!(migrated_dir, target_dir);
+
+    let target_db = Database::open(&target_dir.join("data").join("voxitype.db")).unwrap();
+    let migrated_lang = SettingsManager::new(&target_db)
+        .get::<String>("stt_language")
+        .unwrap();
+    assert_eq!(
+        migrated_lang.as_deref(),
+        Some("ja"),
+        "retry must migrate latest source DB rather than skipping onto a stale rolled-back copy"
+    );
+    assert!(model_file_path(&target_dir, "ggml-base.bin").is_file());
+    assert!(runtime_dir(&target_dir, rt.id)
+        .join("Release")
+        .join(rt.binary_name)
+        .is_file());
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn activating_model_without_installed_runtime_preserves_byo_mode() {
+    let dir = unique_temp_dir("activate_model_no_runtime");
+    let state = make_test_state(dir.clone(), [44u8; 32]);
+    seed_model_file(&dir, "ggml-base.bin");
+
+    activate_offline_item_inner(&state, "model", "base").expect("activate model succeeds");
+    let catalog = get_offline_catalog_inner(&state).unwrap();
+    assert_eq!(
+        catalog.mode, "byo_cli",
+        "activating a model without an installed runtime must not switch away from byo_cli"
+    );
+    assert_eq!(catalog.active_model_id.as_deref(), Some("base"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
