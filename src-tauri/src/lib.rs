@@ -16,6 +16,7 @@ pub mod hotkey;
 pub mod injection;
 pub mod llm;
 pub mod logging;
+pub mod offline;
 pub mod overlay;
 pub mod pipeline;
 pub mod sound;
@@ -35,6 +36,8 @@ mod v0100_u33_tests;
 mod v0100_u34_tests;
 #[cfg(test)]
 mod v0100_u35_tests;
+#[cfg(test)]
+mod v0110_u41_tests;
 #[cfg(test)]
 mod v090_u21_tests;
 #[cfg(test)]

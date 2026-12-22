@@ -46,6 +46,10 @@ pub enum ErrorCode {
     Internal,
     /// A destructive action (restart) was refused because work is in progress.
     WorkInProgress,
+    // Offline model/runtime manager
+    DiskSpaceLow,
+    ChecksumMismatch,
+    OfflineRuntimeError,
 }
 
 /// The single error type that bubbles up to the command layer.
@@ -160,6 +164,15 @@ impl AppError {
     }
     pub fn internal(msg: impl Into<String>) -> Self {
         Self::new(ErrorCode::Internal, msg)
+    }
+    pub fn disk_space_low(msg: impl Into<String>) -> Self {
+        Self::new(ErrorCode::DiskSpaceLow, msg)
+    }
+    pub fn checksum_mismatch(msg: impl Into<String>) -> Self {
+        Self::new(ErrorCode::ChecksumMismatch, msg)
+    }
+    pub fn offline_runtime(msg: impl Into<String>) -> Self {
+        Self::new(ErrorCode::OfflineRuntimeError, msg)
     }
 }
 

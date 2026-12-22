@@ -35,8 +35,10 @@ cpal = "0.15"
 rubato = "0.16"
 symphonia = { version = "0.6.1", default-features = false, features = ["aac", "alac", "flac", "isomp4", "mp3", "ogg", "pcm", "vorbis", "wav"] }
 
-# --- Transcript export (DOCX container; entries are stored, not compressed) ---
-zip = { version = "=9.0.5", default-features = false }
+# --- Archives (DOCX export stores entries; offline runtime extraction uses deflate/tar.gz) ---
+zip = { version = "=9.0.5", default-features = false, features = ["deflate"] }
+flate2 = "1"
+tar = "0.4"
 
 # --- HTTP client (Ollama, Groq) ---
 reqwest = { version = "0.12", features = ["json", "multipart", "stream"] }
@@ -84,6 +86,10 @@ windows = { version = "0.58", features = [
 [target.'cfg(not(windows))'.dependencies]
 tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
+
+# --- Unix: low-level filesystem / signal helpers for offline manager ---
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 # Builds synthetic `reqwest::Response` values for `read_body_capped` tests.
