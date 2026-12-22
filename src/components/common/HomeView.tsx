@@ -36,6 +36,7 @@ import {
   getStringSetting,
   type HotkeyConfig,
   isHotkeyConfig,
+  isWhisperCppConfigured,
 } from "../../lib/settingsGuards";
 import { onEvent, reInject, startRecording, stopRecording } from "../../lib/tauri";
 import { usePlatform } from "../../lib/usePlatform";
@@ -360,9 +361,7 @@ function formatSpeechLlmSummary(
 function isSttEngineMissing(settings: Settings): boolean {
   const sttEngine = getStringSetting(settings.stt_engine, "groq");
   if (sttEngine === "whisper_cpp") {
-    const binary = getStringSetting(settings.whisper_cpp_binary_path, "").trim();
-    const model = getStringSetting(settings.whisper_cpp_model_path, "").trim();
-    return !binary || !model;
+    return !isWhisperCppConfigured(settings);
   }
   if (sttEngine === "custom_openai") {
     const baseUrl = getStringSetting(settings.custom_stt_base_url, "");

@@ -854,9 +854,9 @@ export function OfflineModelManager({
   }, [catalog, hostPlatform]);
 
   const ready =
-    catalog?.mode === "managed_server" &&
-    Boolean(catalog.active_runtime_id) &&
-    Boolean(catalog.active_model_id);
+    (settings.whisper_cpp_mode ?? catalog?.mode) === "managed_server" &&
+    Boolean(catalog?.active_runtime_id) &&
+    Boolean(catalog?.active_model_id);
 
   useEffect(() => {
     onReadyChange?.(ready);
@@ -943,13 +943,16 @@ export function OfflineModelManager({
 
   if (loading && !catalog) {
     return (
-      <div className="flex min-w-0 flex-col gap-3" aria-busy="true">
-        {[0, 1, 2].map((index) => (
-          <div
-            key={index}
-            className="h-[84px] rounded-[10px] border border-vx-border-subtle bg-vx-bg-elevated animate-pulse motion-reduce:animate-none"
-          />
-        ))}
+      <div className="flex min-w-0 flex-col gap-3">
+        <div className="flex min-w-0 flex-col gap-3" aria-busy="true">
+          {[0, 1, 2].map((index) => (
+            <div
+              key={index}
+              className="h-[84px] rounded-[10px] border border-vx-border-subtle bg-vx-bg-elevated animate-pulse motion-reduce:animate-none"
+            />
+          ))}
+        </div>
+        {byoSection}
       </div>
     );
   }

@@ -13,7 +13,7 @@ import {
   STT_PROVIDERS,
   validateApiBaseUrl,
 } from "../../lib/providers";
-import { getStringSetting } from "../../lib/settingsGuards";
+import { getStringSetting, isWhisperCppConfigured } from "../../lib/settingsGuards";
 import { useCustomModesStore } from "../../stores/customModesStore";
 import {
   type FileItem,
@@ -114,9 +114,7 @@ function missingSttSetupReason(
   stt: SttEngineId,
 ): string | null {
   if (stt === "whisper_cpp") {
-    const binary = getStringSetting(settings.whisper_cpp_binary_path, "").trim();
-    const model = getStringSetting(settings.whisper_cpp_model_path, "").trim();
-    return !binary || !model ? t("file.needs_whisper") : null;
+    return isWhisperCppConfigured(settings) ? null : t("file.needs_whisper");
   }
 
   if (stt === "custom_openai") {

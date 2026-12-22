@@ -270,6 +270,13 @@ export function DataDirectoryStep(props: Props) {
           {t("data_directory.acl_hint")}
         </p>
 
+        <p
+          className="mt-2 text-xs leading-relaxed text-vx-text-muted"
+          data-testid="offline-migration-note"
+        >
+          {t("data_directory.offline_migration_note")}
+        </p>
+
         {status && (
           <p role="status" className="mt-2.5 text-xs text-vx-semantic-success">
             {status}

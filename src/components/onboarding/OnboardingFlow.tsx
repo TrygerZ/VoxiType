@@ -179,7 +179,11 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
       await update("stt_language", sttLanguage);
 
       if (sttEngine === "whisper_cpp") {
-        await updateWhisperPaths(binary.trim(), model.trim());
+        const trimmedBinary = binary.trim();
+        const trimmedModel = model.trim();
+        if (trimmedBinary || trimmedModel) {
+          await updateWhisperPaths(trimmedBinary || null, trimmedModel || null);
+        }
         await update("whisper_cpp_threads", threads);
       } else {
         const provider = getSttProvider(sttEngine);
