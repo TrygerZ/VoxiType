@@ -34,7 +34,7 @@ pub fn get_settings(state: State<'_, AppStateInner>) -> std::result::Result<Valu
 }
 
 pub(crate) fn sanitize_settings_for_frontend(all: &mut Value) {
-    // Never leak secrets to the frontend.
+    // Never leak secrets or sealed binary tokens to the frontend.
     if let Value::Object(map) = all {
         for &key in ENCRYPTED_SETTING_KEYS {
             let has_key = map
@@ -43,6 +43,11 @@ pub(crate) fn sanitize_settings_for_frontend(all: &mut Value) {
                 .is_some_and(|s| !s.is_empty());
             map.insert(key.to_string(), Value::String(String::new()));
             map.insert(format!("{key}_set"), Value::Bool(has_key));
+        }
+        for &token_key in &["whisper_cpp_binary_token", "whisper_server_binary_token"] {
+            if map.contains_key(token_key) {
+                map.insert(token_key.to_string(), Value::String(String::new()));
+            }
         }
     }
 }
@@ -82,6 +87,8 @@ const SETTABLE_KEYS: &[&str] = &[
     "groq_llm_api_key",
     "openai_llm_api_key",
     "whisper_cpp_threads",
+    "whisper_cpp_mode",
+    "whisper_server_idle_unload_minutes",
     "auto_start",
     "auto_update",
     "command_mode",
@@ -99,6 +106,10 @@ const SETTABLE_KEYS: &[&str] = &[
     "floating_widget_auto_hide_seconds",
 ];
 
+pub(crate) fn is_settable_key(key: &str) -> bool {
+    SETTABLE_KEYS.contains(&key)
+}
+
 #[tauri::command]
 pub fn update_setting<R: Runtime>(
     app: AppHandle<R>,
@@ -106,7 +117,7 @@ pub fn update_setting<R: Runtime>(
     key: String,
     value: Value,
 ) -> std::result::Result<(), AppError> {
-    if !SETTABLE_KEYS.contains(&key.as_str()) {
+    if !is_settable_key(&key) {
         return Err(AppError::internal(format!("Unknown setting key '{key}'")));
     }
     validate_setting_value(&key, &value)?;
@@ -129,6 +140,14 @@ pub fn update_setting<R: Runtime>(
     }
     if key == "floating_widget_auto_hide_seconds" {
         crate::overlay::reset_idle_timer_and_reconcile(&app);
+    }
+    if key == "whisper_server_idle_unload_minutes" {
+        if let Some(mins) = value.as_u64().and_then(|v| u32::try_from(v).ok()) {
+            state.whisper_server.set_idle_unload_minutes(mins);
+        }
+    }
+    if key == "whisper_cpp_mode" && value.as_str() == Some("byo_cli") {
+        state.whisper_server.stop();
     }
     if key == "auto_start" {
         // The setting is persisted first; startup reconciliation retries the
@@ -178,6 +197,21 @@ pub(crate) fn validate_auto_hide_seconds(value: &Value) -> std::result::Result<u
         ));
     }
     Ok(secs)
+}
+
+const WHISPER_CPP_MODES: &[&str] = &["managed_server", "byo_cli"];
+const MAX_IDLE_UNLOAD_MINUTES: u64 = 120;
+
+fn validate_idle_unload_minutes(value: &Value) -> std::result::Result<(), AppError> {
+    let valid = value
+        .as_u64()
+        .is_some_and(|mins| mins == 0 || (1..=MAX_IDLE_UNLOAD_MINUTES).contains(&mins));
+    if !valid {
+        return Err(AppError::invalid_input(format!(
+            "Setting 'whisper_server_idle_unload_minutes' must be 0 or an integer between 1 and {MAX_IDLE_UNLOAD_MINUTES}"
+        )));
+    }
+    Ok(())
 }
 
 /// Reject a whisper.cpp thread count outside the range the engine honors.
@@ -275,6 +309,8 @@ pub(crate) fn validate_setting_value(
         "llm_model" => validate_non_empty_string_len(key, value, MAX_SETTING_STRING_LEN),
         "floating_widget_auto_hide_seconds" => validate_auto_hide_seconds(value).map(|_| ()),
         "whisper_cpp_threads" => validate_whisper_threads(value),
+        "whisper_cpp_mode" => validate_enum(key, value, WHISPER_CPP_MODES),
+        "whisper_server_idle_unload_minutes" => validate_idle_unload_minutes(value),
         "onboarding_completed"
         | "sound_cues"
         | "command_mode"

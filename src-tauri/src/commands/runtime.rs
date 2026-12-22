@@ -10,6 +10,10 @@ use tauri::{AppHandle, Manager, Runtime};
 use uuid::Uuid;
 
 use crate::audio::{has_enough_voice, AudioConfig, TARGET_SAMPLE_RATE};
+use crate::commands::offline::{
+    MODE_BYO_CLI, MODE_MANAGED_SERVER, WHISPER_CPP_MODE_KEY, WHISPER_SERVER_BINARY_PATH_KEY,
+    WHISPER_SERVER_BINARY_TOKEN_KEY, WHISPER_SERVER_IDLE_UNLOAD_KEY, WHISPER_SERVER_MODEL_PATH_KEY,
+};
 use crate::error::{AppError, Result};
 use crate::injection::HybridInjector;
 use crate::llm::{
@@ -22,7 +26,7 @@ use crate::storage::{
 use crate::stt::openai_stt::DEFAULT_OPENAI_STT_BASE_URL;
 use crate::stt::{
     DeepgramSttConfig, ElevenLabsSttConfig, GroqSttConfig, OpenAiSttConfig, SttConfig,
-    SttEngineKind, SttFactory, WhisperCppConfig,
+    SttEngineKind, SttFactory, WhisperCppConfig, WhisperServerConfig, DEFAULT_IDLE_UNLOAD_MINUTES,
 };
 use crate::util::MutexExt;
 use crate::{events, AppStateInner};
@@ -175,6 +179,60 @@ fn whisper_cpp_config_from_settings(settings: &SettingsSnapshot) -> WhisperCppCo
         model_path: settings.string("whisper_cpp_model_path", ""),
         threads,
     }
+}
+
+fn is_managed_whisper_server(settings: &SettingsSnapshot) -> bool {
+    settings.string(WHISPER_CPP_MODE_KEY, MODE_BYO_CLI) == MODE_MANAGED_SERVER
+}
+
+fn whisper_server_config_from_settings(settings: &SettingsSnapshot) -> WhisperServerConfig {
+    let threads =
+        clamp_whisper_threads(settings.u32("whisper_cpp_threads", DEFAULT_WHISPER_THREADS));
+    let idle_unload_minutes =
+        settings.u32(WHISPER_SERVER_IDLE_UNLOAD_KEY, DEFAULT_IDLE_UNLOAD_MINUTES);
+    WhisperServerConfig {
+        binary_path: settings.string(WHISPER_SERVER_BINARY_PATH_KEY, ""),
+        model_path: settings.string(WHISPER_SERVER_MODEL_PATH_KEY, ""),
+        threads,
+        idle_unload_minutes,
+    }
+}
+
+fn whisper_server_cache_key(cfg: &WhisperServerConfig) -> String {
+    format!(
+        "{MODE_MANAGED_SERVER}|{}|{}|{}|{}",
+        cfg.binary_path, cfg.model_path, cfg.threads, cfg.idle_unload_minutes
+    )
+}
+
+fn verify_whisper_server_setup(
+    state: &AppStateInner,
+    settings: &SettingsSnapshot,
+    config: &WhisperServerConfig,
+) -> Result<()> {
+    let token = settings.string(WHISPER_SERVER_BINARY_TOKEN_KEY, "");
+    if token.trim().is_empty() {
+        return Err(AppError::offline_runtime(
+            "Managed whisper-server binary token is missing",
+        ));
+    }
+    if config.binary_path.trim().is_empty() {
+        return Err(AppError::offline_runtime(
+            "Managed whisper-server binary path is not configured",
+        ));
+    }
+    crate::offline::verify_runtime_binary_token(
+        Path::new(&config.binary_path),
+        &token,
+        &state.master_key,
+    )?;
+    if config.model_path.trim().is_empty() || !Path::new(&config.model_path).is_file() {
+        return Err(AppError::model_not_found(format!(
+            "whisper-server model not found: '{}'",
+            config.model_path
+        )));
+    }
+    Ok(())
 }
 
 /// Clamp a caller-supplied thread count to the supported whisper.cpp range.
@@ -359,6 +417,20 @@ pub fn build_stt_from_settings(
     settings: &SettingsSnapshot,
 ) -> Result<Arc<dyn crate::stt::SttEngine>> {
     let kind = stt_engine_kind(&settings.string("stt_engine", "groq"))?;
+    if kind == SttEngineKind::WhisperCpp && is_managed_whisper_server(settings) {
+        let server_cfg = whisper_server_config_from_settings(settings);
+        verify_whisper_server_setup(state, settings, &server_cfg)?;
+        let cache_key = whisper_server_cache_key(&server_cfg);
+        let mut cache = state.stt_engine.lock_recover();
+        if let Some((cached_kind, cached_key, cached_engine)) = &*cache {
+            if *cached_kind == kind && *cached_key == cache_key {
+                return Ok(cached_engine.clone());
+            }
+        }
+        let new_engine = SttFactory::whisper_server(state.whisper_server.clone(), server_cfg);
+        *cache = Some((kind, cache_key, new_engine.clone()));
+        return Ok(new_engine);
+    }
     let configs = stt_configs_from_settings(state, settings, kind)?;
     if kind == SttEngineKind::WhisperCpp {
         verify_whisper_binary(state, &configs.whisper_cpp)?;
@@ -427,6 +499,10 @@ pub(crate) fn validate_stt_setup_for_kind(
     settings: &SettingsSnapshot,
     kind: SttEngineKind,
 ) -> Result<()> {
+    if kind == SttEngineKind::WhisperCpp && is_managed_whisper_server(settings) {
+        let server_cfg = whisper_server_config_from_settings(settings);
+        return verify_whisper_server_setup(state, settings, &server_cfg);
+    }
     let configs = stt_configs_from_settings(state, settings, kind)?;
     validate_stt_configs(state, kind, &configs)
 }
@@ -441,6 +517,14 @@ pub fn build_stt_for_kind(
     settings: &SettingsSnapshot,
     kind: SttEngineKind,
 ) -> Result<Arc<dyn crate::stt::SttEngine>> {
+    if kind == SttEngineKind::WhisperCpp && is_managed_whisper_server(settings) {
+        let server_cfg = whisper_server_config_from_settings(settings);
+        verify_whisper_server_setup(state, settings, &server_cfg)?;
+        return Ok(SttFactory::whisper_server(
+            state.whisper_server.clone(),
+            server_cfg,
+        ));
+    }
     let configs = stt_configs_from_settings(state, settings, kind)?;
     validate_stt_configs(state, kind, &configs)?;
     SttFactory::create(
@@ -1539,6 +1623,8 @@ mod tests {
             authorized_drop_paths: std::sync::Mutex::new(Vec::new()),
             widget_timer: WidgetTimerState::new(),
             mic_meter: crate::audio::MicMeterState::new(),
+            whisper_server: std::sync::Arc::new(crate::stt::WhisperServerManager::new()),
+            offline_downloads: crate::offline::OfflineDownloadState::new(),
         }
     }
 

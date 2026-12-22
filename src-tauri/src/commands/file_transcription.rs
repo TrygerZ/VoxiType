@@ -826,6 +826,8 @@ mod tests {
             authorized_drop_paths: std::sync::Mutex::new(Vec::new()),
             widget_timer: crate::overlay::WidgetTimerState::new(),
             mic_meter: crate::audio::MicMeterState::new(),
+            whisper_server: std::sync::Arc::new(crate::stt::WhisperServerManager::new()),
+            offline_downloads: crate::offline::OfflineDownloadState::new(),
         };
 
         // Direct IPC invocation without native OS drop must fail.
