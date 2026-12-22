@@ -16,6 +16,7 @@ pub mod hotkey;
 pub mod injection;
 pub mod llm;
 pub mod logging;
+pub mod offline;
 pub mod overlay;
 pub mod pipeline;
 pub mod sound;
@@ -35,6 +36,14 @@ mod v0100_u33_tests;
 mod v0100_u34_tests;
 #[cfg(test)]
 mod v0100_u35_tests;
+#[cfg(test)]
+mod v0110_u41_tests;
+#[cfg(test)]
+mod v0110_u42_tests;
+#[cfg(test)]
+mod v0110_u43_tests;
+#[cfg(test)]
+mod v0110_u44_tests;
 #[cfg(test)]
 mod v090_u21_tests;
 #[cfg(test)]
@@ -82,6 +91,10 @@ pub struct AppStateInner {
     pub widget_timer: overlay::WidgetTimerState,
     /// Onboarding microphone level meter, independent of the dictation pipeline.
     pub mic_meter: crate::audio::MicMeterState,
+    /// App-managed warm loopback `whisper-server` runtime supervisor.
+    pub whisper_server: std::sync::Arc<crate::stt::WhisperServerManager>,
+    /// Single active download guard and cancellation flag for offline assets.
+    pub offline_downloads: crate::offline::OfflineDownloadState,
 }
 
 impl AppStateInner {
@@ -120,6 +133,8 @@ impl AppStateInner {
             authorized_drop_paths: std::sync::Mutex::new(Vec::new()),
             widget_timer: overlay::WidgetTimerState::new(),
             mic_meter: crate::audio::MicMeterState::new(),
+            whisper_server: std::sync::Arc::new(crate::stt::WhisperServerManager::new()),
+            offline_downloads: crate::offline::OfflineDownloadState::new(),
         })
     }
 }
@@ -367,6 +382,16 @@ pub fn run() {
             if state_fallback {
                 fallback_occurred = true;
             }
+            if !fallback_occurred && migration_source != state.app_data_dir {
+                if let Err(e) = commands::reanchor_migrated_offline_paths(
+                    &state.db,
+                    &state.master_key,
+                    &migration_source,
+                    &state.app_data_dir,
+                ) {
+                    tracing::warn!("Failed to re-anchor migrated offline paths: {e}");
+                }
+            }
 
             // Attach the file layer to the active directory's logs folder. The
             // guard is kept on state so buffered logs flush on shutdown.
@@ -515,6 +540,12 @@ pub fn run() {
             commands::test_llm_provider,
             commands::fetch_llm_models,
             commands::test_whisper_cpp,
+            commands::get_offline_catalog,
+            commands::download_offline_item,
+            commands::cancel_offline_download,
+            commands::delete_offline_item,
+            commands::activate_offline_item,
+            commands::stop_whisper_server,
             commands::get_usage_stats,
         ])
         .on_window_event(|window, event| {
@@ -539,6 +570,7 @@ pub fn run() {
                 tauri::RunEvent::Exit => {
                     if let Some(state) = app_handle.try_state::<AppStateInner>() {
                         state.widget_timer.shutdown();
+                        state.whisper_server.shutdown();
                     }
                     // Release the clipboard owner before the process exits so
                     // X11 hands the current contents to a clipboard manager.

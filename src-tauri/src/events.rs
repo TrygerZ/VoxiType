@@ -62,6 +62,18 @@ pub struct LanguageChanged {
     pub language: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OfflineDownloadProgress {
+    pub item_id: String,
+    pub kind: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub speed_bps: u64,
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 pub fn emit_file_transcription_progress<R: Runtime>(
     app: &AppHandle<R>,
     progress: crate::pipeline::file_job::Progress,
@@ -167,5 +179,14 @@ pub fn emit_language_changed<R: Runtime>(app: &AppHandle<R>, language: &str) {
         },
     ) {
         tracing::warn!("Failed to emit language_changed: {e}");
+    }
+}
+
+pub fn emit_offline_download_progress<R: Runtime>(
+    app: &AppHandle<R>,
+    progress: OfflineDownloadProgress,
+) {
+    if let Err(e) = app.emit("offline_download_progress", progress) {
+        tracing::warn!("Failed to emit offline_download_progress: {e}");
     }
 }

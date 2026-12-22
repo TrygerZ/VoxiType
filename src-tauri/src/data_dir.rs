@@ -276,6 +276,7 @@ fn copy_database_files(
     };
     if let Err(error) = copy_sidecars_and_key() {
         remove_target_db_and_sidecars(target_db);
+        let _ = std::fs::remove_file(target_key);
         return Err(error);
     }
     Ok(())
@@ -319,12 +320,23 @@ fn migrate_data(default_dir: &Path, target_dir: &Path) -> Result<()> {
 
     checkpoint_source_wal(&source_db)?;
 
-    std::fs::create_dir_all(
-        target_db
-            .parent()
-            .ok_or_else(|| AppError::data_directory("target database has no parent directory"))?,
-    )?;
-    copy_database_files(&source_db, &target_db, &source_key, &target_key)?;
+    // Stage heavy offline assets before committing voxitype.db and master.key so
+    // an ENOSPC or I/O error leaves target_dir untouched for a clean retry.
+    let staged_offline = stage_offline_assets(default_dir, target_dir)?;
+
+    if let Err(error) = commit_migrated_files(
+        &source_db,
+        &target_db,
+        &source_key,
+        &target_key,
+        target_dir,
+        staged_offline.as_deref(),
+    ) {
+        if let Some(staging) = staged_offline.as_deref() {
+            let _ = std::fs::remove_dir_all(staging);
+        }
+        return Err(error);
+    }
     if !source_key.is_file() {
         tracing::warn!(
             "Migrated database without a master.key; API keys stored in it will not decrypt at {} and must be re-entered",
@@ -333,6 +345,34 @@ fn migrate_data(default_dir: &Path, target_dir: &Path) -> Result<()> {
     }
     copy_logs_best_effort(default_dir, target_dir);
     tracing::info!("Migrated application data to {}", target_dir.display());
+    Ok(())
+}
+
+fn commit_migrated_files(
+    source_db: &Path,
+    target_db: &Path,
+    source_key: &Path,
+    target_key: &Path,
+    target_dir: &Path,
+    staged_offline: Option<&Path>,
+) -> Result<()> {
+    std::fs::create_dir_all(
+        target_db
+            .parent()
+            .ok_or_else(|| AppError::data_directory("target database has no parent directory"))?,
+    )?;
+    copy_database_files(source_db, target_db, source_key, target_key)?;
+    if let Some(staging) = staged_offline {
+        let had_target_offline = target_dir.join("offline").exists();
+        if let Err(error) = promote_staged_offline(staging, target_dir) {
+            if !had_target_offline {
+                let _ = std::fs::remove_dir_all(target_dir.join("offline"));
+            }
+            remove_target_db_and_sidecars(target_db);
+            let _ = std::fs::remove_file(target_key);
+            return Err(error);
+        }
+    }
     Ok(())
 }
 
@@ -390,6 +430,130 @@ fn copy_logs_best_effort(source_dir: &Path, target_dir: &Path) {
             }
         }
     }
+}
+
+/// Copy `offline/runtimes/` and `offline/models/` into a staging directory inside
+/// `target_dir`, skipping transient `offline/downloads/`. Cleaned up on error.
+fn stage_offline_assets(source_dir: &Path, target_dir: &Path) -> Result<Option<PathBuf>> {
+    let source_offline = source_dir.join("offline");
+    let has_assets = source_offline.is_dir()
+        && ["runtimes", "models"]
+            .iter()
+            .any(|subdir| source_offline.join(subdir).is_dir());
+    if !has_assets {
+        return Ok(None);
+    }
+    let staging = target_dir.join(format!("offline.tmp-{}", std::process::id()));
+    if staging.exists() {
+        std::fs::remove_dir_all(&staging)?;
+    }
+    let copy_result = (|| -> Result<()> {
+        for subdir in ["runtimes", "models"] {
+            let src = source_offline.join(subdir);
+            if src.is_dir() {
+                copy_dir_recursive(&src, &staging.join(subdir))?;
+            }
+        }
+        Ok(())
+    })();
+    if let Err(error) = copy_result {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(error);
+    }
+    Ok(Some(staging))
+}
+
+fn promote_staged_offline(staging: &Path, target_dir: &Path) -> Result<()> {
+    let target_offline = target_dir.join("offline");
+    if !target_offline.exists() {
+        return std::fs::rename(staging, &target_offline).map_err(|e| {
+            AppError::data_directory(format!(
+                "failed to finalize offline assets at '{}': {e}",
+                target_offline.display()
+            ))
+        });
+    }
+    if !target_offline.is_dir() {
+        return Err(AppError::data_directory(format!(
+            "cannot migrate offline assets: '{}' exists and is not a directory",
+            target_offline.display()
+        )));
+    }
+    for subdir in ["runtimes", "models"] {
+        let staged_sub = staging.join(subdir);
+        if !staged_sub.is_dir() {
+            continue;
+        }
+        let target_sub = target_offline.join(subdir);
+        if target_sub.exists() {
+            std::fs::remove_dir_all(&target_sub)?;
+        }
+        std::fs::rename(&staged_sub, &target_sub)?;
+    }
+    let _ = std::fs::remove_dir_all(staging);
+    Ok(())
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
+    std::fs::create_dir_all(dst).map_err(|e| {
+        AppError::data_directory(format!(
+            "failed to create directory '{}' during migration: {e}",
+            dst.display()
+        ))
+    })?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let src_path = entry.path();
+        let dst_path = dst.join(entry.file_name());
+        if file_type.is_dir() {
+            copy_dir_recursive(&src_path, &dst_path)?;
+        } else if file_type.is_file() {
+            std::fs::copy(&src_path, &dst_path)?;
+            let perms = std::fs::metadata(&src_path)?.permissions();
+            let _ = std::fs::set_permissions(&dst_path, perms);
+        } else if file_type.is_symlink() {
+            copy_safe_relative_symlink(&src_path, &dst_path)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn copy_safe_relative_symlink(src_path: &Path, dst_path: &Path) -> Result<()> {
+    use std::path::Component;
+    let target = std::fs::read_link(src_path)?;
+    let is_safe = target.is_relative()
+        && target
+            .components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+    if !is_safe {
+        tracing::warn!(
+            "Skipping unsafe symlink '{}' during offline asset migration",
+            src_path.display()
+        );
+        return Ok(());
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(dst_path) {
+        if meta.file_type().is_symlink() || meta.is_file() {
+            let _ = std::fs::remove_file(dst_path);
+        }
+    }
+    std::os::unix::fs::symlink(&target, dst_path).map_err(|e| {
+        AppError::data_directory(format!(
+            "failed to recreate symlink '{}' during migration: {e}",
+            dst_path.display()
+        ))
+    })
+}
+
+#[cfg(not(unix))]
+fn copy_safe_relative_symlink(src_path: &Path, _dst_path: &Path) -> Result<()> {
+    tracing::warn!(
+        "Skipping symlink '{}' during offline asset migration on non-Unix platform",
+        src_path.display()
+    );
+    Ok(())
 }
 
 fn resolve_custom_dir(default_dir: &Path) -> Result<Option<PathBuf>> {

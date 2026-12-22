@@ -39,6 +39,7 @@ import {
   testWhisperCpp,
 } from "../../../lib/tauri";
 import type { SttEngineId } from "../../../types/app";
+import { OfflineModelManager } from "../../settings/OfflineModelManager";
 import { Button } from "../../ui/Button";
 import { Input } from "../../ui/Input";
 import { LanguageSelect } from "../../ui/LanguageSelect";
@@ -136,6 +137,7 @@ export function SttSetupStep(props: SttSetupStepProps) {
 
   const [cloudStatus, setCloudStatus] = useState<TestStatus>("idle");
   const [whisperStatus, setWhisperStatus] = useState<TestStatus>("idle");
+  const [managedOfflineReady, setManagedOfflineReady] = useState(false);
   const [error, setError] = useState("");
   const [baseUrlTouched, setBaseUrlTouched] = useState(false);
   const cloudTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -270,6 +272,10 @@ export function SttSetupStep(props: SttSetupStepProps) {
 
   const save = () => {
     if (isOffline) {
+      if (managedOfflineReady) {
+        props.onSave();
+        return;
+      }
       const missing = validateWhisperSetup(whisperBinary, whisperModel, t);
       if (missing) {
         setError(missing);
@@ -434,6 +440,7 @@ export function SttSetupStep(props: SttSetupStepProps) {
           />
         ) : (
           <OfflineSetup
+            platform={props.platform}
             platformSuffix={platformSuffix(props.platform)}
             sttLanguage={sttLanguage}
             binaryPath={whisperBinary}
@@ -441,6 +448,7 @@ export function SttSetupStep(props: SttSetupStepProps) {
             threads={whisperThreads}
             status={whisperStatus}
             t={t}
+            onReadyChange={setManagedOfflineReady}
             onLanguageChange={props.onLanguageChange}
             onThreadsChange={props.onThreadsChange}
             onPickBinary={() =>
@@ -806,6 +814,7 @@ function platformSuffix(platform: string | undefined): string {
 }
 
 function OfflineSetup({
+  platform,
   platformSuffix,
   sttLanguage,
   binaryPath,
@@ -813,12 +822,14 @@ function OfflineSetup({
   threads,
   status,
   t,
+  onReadyChange,
   onLanguageChange,
   onThreadsChange,
   onPickBinary,
   onPickModel,
   onTest,
 }: {
+  platform?: string;
   platformSuffix: string;
   sttLanguage: string;
   binaryPath: string;
@@ -826,6 +837,7 @@ function OfflineSetup({
   threads: number;
   status: TestStatus;
   t: TFunc;
+  onReadyChange: (ready: boolean) => void;
   onLanguageChange: (language: string) => void;
   onThreadsChange: (value: number) => void;
   onPickBinary: () => void;
@@ -834,129 +846,138 @@ function OfflineSetup({
 }) {
   return (
     <div className="flex flex-col gap-4">
-      <div className="grid gap-3 md:grid-cols-2">
-        <PathPickerField
-          autoFocus
-          label={t("onboarding.stt.offline.binary")}
-          placeholder={t("settings.stt.binary_placeholder")}
-          value={binaryPath}
-          onBrowse={onPickBinary}
-          browseLabel={t("onboarding.stt.offline.browse_binary")}
-          hint={t(`onboarding.stt.offline.binary_hint${platformSuffix}`)}
-        />
-        <PathPickerField
-          label={t("onboarding.stt.offline.model")}
-          placeholder={t("settings.stt.model_placeholder")}
-          value={modelPath}
-          onBrowse={onPickModel}
-          browseLabel={t("onboarding.stt.offline.browse_model")}
-          hint={t(`onboarding.stt.offline.model_hint${platformSuffix}`)}
-        />
-      </div>
+      <OfflineModelManager
+        compact
+        platform={platform}
+        onReadyChange={onReadyChange}
+        byoChildren={
+          <div className="flex flex-col gap-3">
+            <div className="grid gap-3 md:grid-cols-2">
+              <PathPickerField
+                label={t("onboarding.stt.offline.binary")}
+                placeholder={t("settings.stt.binary_placeholder")}
+                value={binaryPath}
+                onBrowse={onPickBinary}
+                browseLabel={t("onboarding.stt.offline.browse_binary")}
+                hint={t(`onboarding.stt.offline.binary_hint${platformSuffix}`)}
+              />
+              <PathPickerField
+                label={t("onboarding.stt.offline.model")}
+                placeholder={t("settings.stt.model_placeholder")}
+                value={modelPath}
+                onBrowse={onPickModel}
+                browseLabel={t("onboarding.stt.offline.browse_model")}
+                hint={t(`onboarding.stt.offline.model_hint${platformSuffix}`)}
+              />
+            </div>
 
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div className="flex flex-wrap items-end gap-3">
-          <LanguageSelect
-            label={t("onboarding.stt.language")}
-            value={sttLanguage}
-            includeAuto={true}
-            onChange={onLanguageChange}
-            className="w-full sm:w-52"
-          />
-          <Input
-            label={t("onboarding.stt.offline.threads")}
-            type="number"
-            min={1}
-            max={32}
-            value={threads}
-            onChange={(e) =>
-              onThreadsChange(clampWhisperThreads(e.target.value))
-            }
-            className="w-24"
-          />
-        </div>
-        <StatusButton
-          status={status}
-          idleLabel={t("onboarding.stt.offline.test")}
-          okLabel={t("onboarding.stt.offline.test_ok")}
-          failLabel={t("onboarding.stt.offline.test_fail")}
-          errLabel={t("onboarding.stt.test_err")}
-          testingLabel={t("onboarding.stt.testing")}
-          onClick={onTest}
-          disabled={
-            status === "testing" || !binaryPath.trim() || !modelPath.trim()
+            <div className="flex flex-wrap items-center justify-end gap-2.5">
+              <StatusButton
+                status={status}
+                idleLabel={t("onboarding.stt.offline.test")}
+                okLabel={t("onboarding.stt.offline.test_ok")}
+                failLabel={t("onboarding.stt.offline.test_fail")}
+                errLabel={t("onboarding.stt.test_err")}
+                testingLabel={t("onboarding.stt.testing")}
+                onClick={onTest}
+                disabled={
+                  status === "testing" || !binaryPath.trim() || !modelPath.trim()
+                }
+              />
+            </div>
+
+            <details className="rounded-[10px] border border-vx-border-subtle bg-vx-bg-subtle/60 px-3.5 py-2.5">
+              <summary className="cursor-pointer select-none text-xs font-medium text-vx-text-secondary hover:text-vx-text-primary">
+                {t("onboarding.stt.offline.guide_summary")}
+              </summary>
+              <div className="mt-3 flex flex-col gap-3">
+                <InstructionBlock
+                  icon={<Download className="h-4 w-4" />}
+                  title={t("onboarding.stt.offline.no_cmake_title")}
+                  body={t(`onboarding.stt.offline.no_cmake_body${platformSuffix}`)}
+                  actions={[
+                    {
+                      label: t("onboarding.stt.offline.open_releases"),
+                      url: WHISPER_RELEASES_URL,
+                    },
+                  ]}
+                />
+                <InstructionBlock
+                  icon={<Terminal className="h-4 w-4" />}
+                  title={t("onboarding.stt.offline.cmake_title")}
+                  body={t(`onboarding.stt.offline.cmake_body${platformSuffix}`)}
+                  actions={[
+                    {
+                      label: t("onboarding.stt.offline.open_source"),
+                      url: WHISPER_SOURCE_URL,
+                    },
+                  ]}
+                >
+                  <CodeBlock
+                    lines={[
+                      "git clone https://github.com/ggml-org/whisper.cpp.git",
+                      "cd whisper.cpp",
+                      "cmake -B build",
+                      "cmake --build build -j --config Release",
+                    ]}
+                  />
+                </InstructionBlock>
+                <InstructionBlock
+                  icon={<Cpu className="h-4 w-4" />}
+                  title={t("onboarding.stt.offline.model_title")}
+                  body={t("onboarding.stt.offline.model_body")}
+                  actions={[
+                    {
+                      label: t("onboarding.stt.offline.open_models"),
+                      url: WHISPER_MODELS_URL,
+                    },
+                  ]}
+                >
+                  <ModelGuide t={t} />
+                </InstructionBlock>
+                <InstructionBlock
+                  icon={<FolderOpen className="h-4 w-4" />}
+                  title={t("onboarding.stt.offline.path_title")}
+                  body={t("onboarding.stt.offline.path_body")}
+                >
+                  <GuideList
+                    items={[
+                      t(`onboarding.stt.offline.path_step1${platformSuffix}`),
+                      t("onboarding.stt.offline.path_step2"),
+                      t("onboarding.stt.offline.path_step3"),
+                    ]}
+                  />
+                </InstructionBlock>
+              </div>
+            </details>
+          </div>
+        }
+      />
+
+      <div className="flex flex-wrap items-end gap-3">
+        <LanguageSelect
+          label={t("onboarding.stt.language")}
+          value={sttLanguage}
+          includeAuto={true}
+          onChange={onLanguageChange}
+          className="w-full sm:w-52"
+        />
+        <Input
+          label={t("onboarding.stt.offline.threads")}
+          type="number"
+          min={1}
+          max={32}
+          value={threads}
+          onChange={(e) =>
+            onThreadsChange(clampWhisperThreads(e.target.value))
           }
+          className="w-24"
         />
       </div>
 
       <p className="text-xs leading-relaxed text-vx-text-secondary">
         {t("onboarding.stt.offline.full_offline_note")}
       </p>
-
-      <details className="rounded-[10px] border border-vx-border-subtle bg-vx-bg-subtle/60 px-3.5 py-2.5">
-        <summary className="cursor-pointer select-none text-xs font-medium text-vx-text-secondary hover:text-vx-text-primary">
-          {t("onboarding.stt.offline.guide_summary")}
-        </summary>
-        <div className="mt-3 flex flex-col gap-3">
-          <InstructionBlock
-            icon={<Download className="h-4 w-4" />}
-            title={t("onboarding.stt.offline.no_cmake_title")}
-            body={t(`onboarding.stt.offline.no_cmake_body${platformSuffix}`)}
-            actions={[
-              {
-                label: t("onboarding.stt.offline.open_releases"),
-                url: WHISPER_RELEASES_URL,
-              },
-            ]}
-          />
-          <InstructionBlock
-            icon={<Terminal className="h-4 w-4" />}
-            title={t("onboarding.stt.offline.cmake_title")}
-            body={t(`onboarding.stt.offline.cmake_body${platformSuffix}`)}
-            actions={[
-              {
-                label: t("onboarding.stt.offline.open_source"),
-                url: WHISPER_SOURCE_URL,
-              },
-            ]}
-          >
-            <CodeBlock
-              lines={[
-                "git clone https://github.com/ggml-org/whisper.cpp.git",
-                "cd whisper.cpp",
-                "cmake -B build",
-                "cmake --build build -j --config Release",
-              ]}
-            />
-          </InstructionBlock>
-          <InstructionBlock
-            icon={<Cpu className="h-4 w-4" />}
-            title={t("onboarding.stt.offline.model_title")}
-            body={t("onboarding.stt.offline.model_body")}
-            actions={[
-              {
-                label: t("onboarding.stt.offline.open_models"),
-                url: WHISPER_MODELS_URL,
-              },
-            ]}
-          >
-            <ModelGuide t={t} />
-          </InstructionBlock>
-          <InstructionBlock
-            icon={<FolderOpen className="h-4 w-4" />}
-            title={t("onboarding.stt.offline.path_title")}
-            body={t("onboarding.stt.offline.path_body")}
-          >
-            <GuideList
-              items={[
-                t(`onboarding.stt.offline.path_step1${platformSuffix}`),
-                t("onboarding.stt.offline.path_step2"),
-                t("onboarding.stt.offline.path_step3"),
-              ]}
-            />
-          </InstructionBlock>
-        </div>
-      </details>
     </div>
   );
 }

@@ -665,4 +665,44 @@ describe("FileTranscriptionPanel", () => {
       });
     }
   });
+
+  it("enables Start for managed_server whisper_cpp when server paths are set and blocks when missing", () => {
+    useSettingsStore.setState({
+      settings: {
+        stt_engine: "whisper_cpp",
+        whisper_cpp_mode: "managed_server",
+        whisper_server_binary_path: "C:\\data\\offline\\whisper-server.exe",
+        whisper_server_model_path: "C:\\data\\offline\\ggml-base.bin",
+      },
+      loaded: true,
+    });
+    useFileTranscriptionStore.setState({
+      items: [item(MEETING)],
+      options: {
+        stt_engine: "whisper_cpp",
+        language: "auto",
+        llm_engine: null,
+        apply_dictionary: false,
+      },
+    });
+
+    const { rerender } = render(<FileTranscriptionPanel />);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Start/ })).toBeEnabled();
+
+    act(() => {
+      useSettingsStore.setState({
+        settings: {
+          stt_engine: "whisper_cpp",
+          whisper_cpp_mode: "managed_server",
+          whisper_server_binary_path: "C:\\data\\offline\\whisper-server.exe",
+          whisper_server_model_path: "",
+        },
+        loaded: true,
+      });
+    });
+    rerender(<FileTranscriptionPanel />);
+    expect(screen.getByRole("alert")).toHaveTextContent("whisper.cpp");
+    expect(screen.getByRole("button", { name: /Start/ })).toBeDisabled();
+  });
 });

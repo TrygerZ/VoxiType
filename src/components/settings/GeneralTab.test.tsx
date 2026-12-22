@@ -48,6 +48,9 @@ describe("GeneralTab data directory settings", () => {
     expect(
       screen.queryByTestId("data-directory-last-error"),
     ).not.toBeInTheDocument();
+    expect(screen.getByTestId("offline-migration-note")).toHaveTextContent(
+      "Model dan runtime offline yang sudah diunduh disalin ke folder baru saat restart.",
+    );
   });
 
   it("renders pending state when directory is awaiting restart", async () => {
@@ -72,6 +75,9 @@ describe("GeneralTab data directory settings", () => {
     expect(
       screen.queryByTestId("data-directory-last-error"),
     ).not.toBeInTheDocument();
+    expect(screen.getByTestId("offline-migration-note")).toHaveTextContent(
+      "Model dan runtime offline yang sudah diunduh disalin ke folder baru saat restart.",
+    );
   });
 
   it("renders last_error when previous directory migration failed", async () => {

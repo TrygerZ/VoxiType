@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { t } from "../../../lib/i18n";
 import * as tauri from "../../../lib/tauri";
+import { useOfflineStore } from "../../../stores/offlineStore";
+import { useSettingsStore } from "../../../stores/settingsStore";
 import { SttSetupStep } from "./SttSetupStep";
 
 describe("SttSetupStep", () => {
@@ -39,6 +41,8 @@ describe("SttSetupStep", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    useOfflineStore.getState().reset();
+    useSettingsStore.setState({ settings: {}, loaded: true, error: null });
   });
 
   it("exposes the 30-language searchable combobox with an accessible name", () => {
@@ -201,5 +205,116 @@ describe("SttSetupStep", () => {
       screen.getByRole("tab", { name: t("onboarding.stt.tab_offline") }),
     );
     expect(onEngineChange).toHaveBeenCalledWith("whisper_cpp");
+  });
+
+  it("renders compact OfflineModelManager on Offline tab, skips BYO check when ready, and validates BYO when not ready", async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn();
+
+    vi.mocked(tauri.getOfflineCatalog).mockResolvedValueOnce({
+      mode: "managed_server",
+      server_running: false,
+      server_port: null,
+      active_runtime_id: "win-cpu",
+      active_model_id: "base",
+      runtimes: [
+        {
+          id: "win-cpu",
+          name: "whisper-server (CPU)",
+          platform: "windows",
+          accelerator: "cpu",
+          version: "v1.7.0",
+          size_bytes: 12_000_000,
+          installed: true,
+          partial_bytes: 0,
+          active: true,
+          available_for_platform: true,
+        },
+      ],
+      models: [
+        {
+          id: "tiny",
+          name: "Tiny",
+          filename: "ggml-tiny.bin",
+          size_bytes: 75_000_000,
+          ram_mb: 270,
+          quantization: "F16",
+          recommended: false,
+          installed: false,
+          partial_bytes: 0,
+          active: false,
+        },
+        {
+          id: "base",
+          name: "Base",
+          filename: "ggml-base.bin",
+          size_bytes: 148_000_000,
+          ram_mb: 390,
+          quantization: "F16",
+          recommended: true,
+          installed: true,
+          partial_bytes: 0,
+          active: true,
+        },
+        {
+          id: "small",
+          name: "Small",
+          filename: "ggml-small.bin",
+          size_bytes: 466_000_000,
+          ram_mb: 850,
+          quantization: "F16",
+          recommended: false,
+          installed: false,
+          partial_bytes: 0,
+          active: false,
+        },
+      ],
+    });
+
+    const { unmount } = render(
+      <SttSetupStep
+        {...defaultProps}
+        sttEngine="whisper_cpp"
+        onSave={onSave}
+      />,
+    );
+
+    expect(await screen.findByText("Base")).toBeInTheDocument();
+    expect(screen.getByText("Tiny")).toBeInTheDocument();
+    expect(screen.queryByText("Small")).not.toBeInTheDocument();
+    expect(
+      screen.getByText(t("offline.models.view_all_hint")),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: t("onboarding.stt.save") }));
+    expect(onSave).toHaveBeenCalledTimes(1);
+
+    // Remounting with a not-ready catalog restores BYO path validation.
+    unmount();
+    vi.mocked(tauri.getOfflineCatalog).mockResolvedValueOnce({
+      mode: "byo_cli",
+      server_running: false,
+      server_port: null,
+      active_runtime_id: null,
+      active_model_id: null,
+      runtimes: [],
+      models: [],
+    });
+    useOfflineStore.getState().reset();
+    render(
+      <SttSetupStep
+        {...defaultProps}
+        sttEngine="whisper_cpp"
+        onSave={onSave}
+      />,
+    );
+    await waitFor(() => {
+      expect(useOfflineStore.getState().catalog?.mode).toBe("byo_cli");
+    });
+    await user.click(screen.getByRole("button", { name: t("onboarding.stt.save") }));
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      t("onboarding.stt.offline.binary_required"),
+    );
   });
 });

@@ -1,6 +1,6 @@
 // Backend -> frontend event payloads.
 
-import type { AppStateEnum, ThemePreference } from "./app";
+import type { AppStateEnum, OfflineItemKind, ThemePreference } from "./app";
 
 export interface StateChangedEvent {
   state: AppStateEnum;
@@ -52,4 +52,22 @@ export interface ThemeChangedEvent {
 
 export interface LanguageChangedEvent {
   language: string;
+}
+
+export type OfflineDownloadStatus =
+  | "downloading"
+  | "verifying"
+  | "extracting"
+  | "done"
+  | "cancelled"
+  | "error";
+
+export interface OfflineDownloadProgressEvent {
+  item_id: string;
+  kind: OfflineItemKind;
+  downloaded_bytes: number;
+  total_bytes: number;
+  speed_bps: number;
+  status: OfflineDownloadStatus;
+  error?: string;
 }

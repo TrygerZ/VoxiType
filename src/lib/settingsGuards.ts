@@ -1,3 +1,5 @@
+import type { Settings } from "../types/app";
+
 export interface HotkeyConfig {
   key: string;
   mode: string;
@@ -53,4 +55,27 @@ export function getHotkeySetting(
   fallback: HotkeyConfig,
 ): HotkeyConfig {
   return isHotkeyConfig(value) ? value : fallback;
+}
+
+export function isWhisperCppConfigured(settings: Settings): boolean {
+  if (settings.whisper_cpp_mode === "managed_server") {
+    const binary = getStringSetting(
+      settings.whisper_server_binary_path,
+      "",
+    ).trim();
+    const model = getStringSetting(
+      settings.whisper_server_model_path,
+      "",
+    ).trim();
+    return Boolean(binary && model);
+  }
+  const binary = getStringSetting(
+    settings.whisper_cpp_binary_path,
+    "",
+  ).trim();
+  const model = getStringSetting(
+    settings.whisper_cpp_model_path,
+    "",
+  ).trim();
+  return Boolean(binary && model);
 }

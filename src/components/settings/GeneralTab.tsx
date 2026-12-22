@@ -532,6 +532,13 @@ function DataDirectoryRow({
         )}
       </div>
 
+      <p
+        className="text-xs leading-relaxed text-vx-text-muted"
+        data-testid="offline-migration-note"
+      >
+        {t("data_directory.offline_migration_note")}
+      </p>
+
       {confirmRestart && (
         <span
           role="alert"

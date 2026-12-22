@@ -3,11 +3,13 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { STTTab } from "./STTTab";
 import * as tauri from "../../lib/tauri";
+import { useOfflineStore } from "../../stores/offlineStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 
 describe("STTTab", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    useOfflineStore.getState().reset();
   });
 
   it("calls testSttProvider with null apiKey when key is saved and input is empty", async () => {
@@ -326,5 +328,74 @@ describe("STTTab", () => {
     );
     expect(modelInput).toHaveValue("");
     expect(modelInput).toHaveAttribute("readonly");
+  });
+
+  it("renders OfflineModelManager with runtime CTA, catalog, collapsed BYO disclosure, and threads input", async () => {
+    vi.mocked(tauri.getOfflineCatalog).mockResolvedValueOnce({
+      mode: "managed_server",
+      server_running: false,
+      server_port: null,
+      active_runtime_id: null,
+      active_model_id: null,
+      runtimes: [
+        {
+          id: "win-cpu",
+          name: "whisper-server (CPU)",
+          platform: "windows",
+          accelerator: "cpu",
+          version: "v1.7.0",
+          size_bytes: 12_000_000,
+          installed: false,
+          partial_bytes: 0,
+          active: false,
+          available_for_platform: true,
+        },
+      ],
+      models: [
+        {
+          id: "base",
+          name: "Base",
+          filename: "ggml-base.bin",
+          size_bytes: 148_000_000,
+          ram_mb: 390,
+          quantization: "F16",
+          recommended: true,
+          installed: false,
+          partial_bytes: 0,
+          active: false,
+        },
+      ],
+    });
+    useSettingsStore.setState({
+      settings: {
+        language: "en",
+        stt_engine: "whisper_cpp",
+        whisper_cpp_threads: 6,
+      },
+      loaded: true,
+      error: null,
+    });
+
+    const { container } = render(<STTTab />);
+
+    expect(
+      await screen.findByRole("button", { name: "Install Runtime" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Speech Models (GGML Catalog)")).toBeInTheDocument();
+    expect(screen.getByText("Base")).toBeInTheDocument();
+
+    const byoDetails = container.querySelector("details");
+    expect(byoDetails).not.toBeNull();
+    expect(byoDetails).not.toHaveAttribute("open");
+    expect(byoDetails).toHaveTextContent("Advanced: Bring Your Own whisper-cli");
+
+    const binaryInput = screen.getByPlaceholderText("Select whisper-cli via Browse");
+    const modelInput = screen.getByPlaceholderText("Select ggml-*.bin via Browse");
+    expect(byoDetails?.contains(binaryInput)).toBe(true);
+    expect(byoDetails?.contains(modelInput)).toBe(true);
+
+    const threadsInput = screen.getByLabelText("Threads");
+    expect(threadsInput).toHaveValue(6);
+    expect(byoDetails?.contains(threadsInput)).toBe(false);
   });
 });

@@ -32,6 +32,9 @@ describe("DataDirectoryStep", () => {
     expect(await screen.findByText("/active/data/dir")).toBeInTheDocument();
     expect(screen.queryByTestId("pending-data-directory")).not.toBeInTheDocument();
     expect(screen.queryByTestId("restart-app-button")).not.toBeInTheDocument();
+    expect(screen.getByTestId("offline-migration-note")).toHaveTextContent(
+      t("data_directory.offline_migration_note"),
+    );
   });
 
   it("exposes prominent Use Default & Skip action", async () => {

@@ -32,6 +32,8 @@ import type {
   FileTranscriptionResult,
   HistoryFilter,
   LlmEngineId,
+  OfflineCatalogStatus,
+  OfflineItemKind,
   PerAppMode,
   Snippet,
   SttEngineId,
@@ -282,6 +284,19 @@ export const exportTranscripts = (
   format: TranscriptExportFormat,
   items: TranscriptExportItem[],
 ) => invoke<string[]>("export_transcripts", { directory, format, items });
+
+// --- Offline Model & Runtime Manager ---
+export const getOfflineCatalog = () =>
+  invoke<OfflineCatalogStatus>("get_offline_catalog");
+export const downloadOfflineItem = (kind: OfflineItemKind, id: string) =>
+  invoke<void>("download_offline_item", { kind, id });
+export const cancelOfflineDownload = () =>
+  invoke<void>("cancel_offline_download");
+export const deleteOfflineItem = (kind: OfflineItemKind, id: string) =>
+  invoke<void>("delete_offline_item", { kind, id });
+export const activateOfflineItem = (kind: OfflineItemKind, id: string) =>
+  invoke<void>("activate_offline_item", { kind, id });
+export const stopWhisperServer = () => invoke<void>("stop_whisper_server");
 
 // --- Events ---
 export function onEvent<T>(

@@ -7,11 +7,17 @@ pub mod groq_stt;
 pub mod openai_stt;
 pub mod types;
 pub mod whisper_cpp;
+pub mod whisper_server;
 
 pub use factory::SttFactory;
 pub use types::{
     DeepgramSttConfig, ElevenLabsSttConfig, GroqSttConfig, OpenAiSttConfig, SttConfig,
     SttEngineKind, TranscriptSegment, TranscriptionResult, WhisperCppConfig,
+};
+pub use whisper_server::{
+    OsWhisperServerSpawner, ServerProcess, ServerSpawner, WhisperServerConfig, WhisperServerEngine,
+    WhisperServerManager, WhisperServerStatus, DEFAULT_IDLE_UNLOAD_MINUTES,
+    DEFAULT_WHISPER_SERVER_THREADS,
 };
 
 use std::sync::atomic::{AtomicBool, Ordering};

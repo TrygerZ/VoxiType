@@ -44,6 +44,7 @@ import { Select } from "../ui/Select";
 import { StatusBadge } from "../ui/StatusBadge";
 import { Switch } from "../ui/Switch";
 import { toast } from "../ui/Toast";
+import { OfflineModelManager } from "./OfflineModelManager";
 import { SettingsGroup, SettingsHeader, SettingsRow } from "./SettingsLayout";
 
 type TestStatus = "idle" | "testing" | "ok" | "fail" | "err";
@@ -374,21 +375,48 @@ export function STTTab() {
       {isOffline ? (
         <SettingsGroup title={t("settings.stt.offline_group")}>
           <div className="flex flex-col gap-4 px-4 py-4">
-            <PathPickerField
-              label={t("settings.stt.binary_path")}
-              placeholder={t("settings.stt.binary_placeholder")}
-              value={whisperBinary}
-              onBrowse={handlePickBinary}
-              browseLabel={t("settings.stt.browse")}
-              hint={t("settings.stt.binary_hint")}
-            />
-            <PathPickerField
-              label={t("settings.stt.model_path")}
-              placeholder={t("settings.stt.model_placeholder")}
-              value={whisperModel}
-              onBrowse={handlePickModel}
-              browseLabel={t("settings.stt.browse")}
-              hint={t("settings.stt.model_hint")}
+            <OfflineModelManager
+              byoChildren={
+                <div className="flex flex-col gap-3">
+                  <PathPickerField
+                    label={t("settings.stt.binary_path")}
+                    placeholder={t("settings.stt.binary_placeholder")}
+                    value={whisperBinary}
+                    onBrowse={handlePickBinary}
+                    browseLabel={t("settings.stt.browse")}
+                    hint={t("settings.stt.binary_hint")}
+                  />
+                  <PathPickerField
+                    label={t("settings.stt.model_path")}
+                    placeholder={t("settings.stt.model_placeholder")}
+                    value={whisperModel}
+                    onBrowse={handlePickModel}
+                    browseLabel={t("settings.stt.browse")}
+                    hint={t("settings.stt.model_hint")}
+                  />
+                  <div className="flex flex-wrap items-center justify-end gap-2.5 pt-1">
+                    <TestStatusBadge
+                      status={whisperStatus}
+                      okLabel={t("settings.stt.ready")}
+                      failLabel={t("settings.stt.check_setup")}
+                      errLabel={t("settings.stt.test_fail")}
+                      testingLabel={t("settings.stt.testing")}
+                    />
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={handleTestWhisper}
+                      disabled={
+                        whisperStatus === "testing" ||
+                        !whisperBinary.trim() ||
+                        !whisperModel.trim()
+                      }
+                    >
+                      {t("settings.stt.test_offline")}
+                    </Button>
+                  </div>
+                </div>
+              }
             />
             <Input
               label={t("settings.stt.threads")}
@@ -405,27 +433,6 @@ export function STTTab() {
                 )
               }
             />
-            <div className="flex flex-wrap items-center justify-end gap-2.5 pt-1">
-              <TestStatusBadge
-                status={whisperStatus}
-                okLabel={t("settings.stt.ready")}
-                failLabel={t("settings.stt.check_setup")}
-                errLabel={t("settings.stt.test_fail")}
-                testingLabel={t("settings.stt.testing")}
-              />
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={handleTestWhisper}
-                disabled={
-                  whisperStatus === "testing" ||
-                  !whisperBinary.trim() ||
-                  !whisperModel.trim()
-                }
-              >
-                {t("settings.stt.test_offline")}
-              </Button>
-            </div>
           </div>
         </SettingsGroup>
       ) : (

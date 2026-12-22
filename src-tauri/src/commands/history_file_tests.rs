@@ -29,6 +29,8 @@ fn test_state(dir: PathBuf) -> AppStateInner {
         authorized_drop_paths: Mutex::new(Vec::new()),
         widget_timer: crate::overlay::WidgetTimerState::new(),
         mic_meter: crate::audio::MicMeterState::new(),
+        whisper_server: std::sync::Arc::new(crate::stt::WhisperServerManager::new()),
+        offline_downloads: crate::offline::OfflineDownloadState::new(),
     }
 }
 

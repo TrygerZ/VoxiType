@@ -633,4 +633,39 @@ describe("HomeView v2 redesign & navigation", () => {
     expect(screen.getByText(/Meeting Notes · Zoom/i)).toBeInTheDocument();
     expect(screen.getByText(/Custom · Docs/i)).toBeInTheDocument();
   });
+
+  it("treats managed_server whisper_cpp paths as configured and flags missing managed paths", () => {
+    useSettingsStore.setState({
+      settings: {
+        language: "en",
+        stt_engine: "whisper_cpp",
+        whisper_cpp_mode: "managed_server",
+        whisper_server_binary_path: "C:\\data\\offline\\whisper-server.exe",
+        whisper_server_model_path: "C:\\data\\offline\\ggml-base.bin",
+      },
+      loaded: true,
+      error: null,
+    });
+
+    const { rerender } = render(<HomeView />);
+    expect(
+      screen.queryByText("No transcription engine configured"),
+    ).not.toBeInTheDocument();
+
+    useSettingsStore.setState({
+      settings: {
+        language: "en",
+        stt_engine: "whisper_cpp",
+        whisper_cpp_mode: "managed_server",
+        whisper_server_binary_path: "C:\\data\\offline\\whisper-server.exe",
+        whisper_server_model_path: "",
+      },
+      loaded: true,
+      error: null,
+    });
+    rerender(<HomeView />);
+    expect(
+      screen.getByText("No transcription engine configured"),
+    ).toBeInTheDocument();
+  });
 });

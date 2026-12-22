@@ -539,9 +539,10 @@ pub fn get_data_directory(state: State<'_, AppStateInner>) -> crate::data_dir::D
 /// A file-transcription job or a dictation that is recording/processing both
 /// lose partial work on restart. Returning `WorkInProgress` lets the frontend
 /// ask for confirmation and retry with `force = true`.
-fn ensure_restartable(
+pub(crate) fn ensure_restartable(
     pipeline: &crate::pipeline::PipelineOrchestrator,
     jobs: &super::file_transcription::FileJobState,
+    downloads: &crate::offline::OfflineDownloadState,
     force: bool,
 ) -> std::result::Result<(), AppError> {
     if force {
@@ -551,9 +552,9 @@ fn ensure_restartable(
         pipeline.state_tag(),
         crate::pipeline::AppStateTag::Recording | crate::pipeline::AppStateTag::Processing
     );
-    if jobs.is_running() || recording {
+    if jobs.is_running() || recording || downloads.is_active() {
         return Err(AppError::work_in_progress(
-            "A transcription or recording is in progress. Restart anyway?",
+            "A transcription, recording, or offline download is in progress. Restart anyway?",
         ));
     }
     Ok(())
@@ -566,7 +567,12 @@ pub fn restart_app(
     force: Option<bool>,
 ) -> std::result::Result<(), AppError> {
     let state = app.state::<AppStateInner>();
-    ensure_restartable(&state.pipeline, &jobs, force.unwrap_or(false))?;
+    ensure_restartable(
+        &state.pipeline,
+        &jobs,
+        &state.offline_downloads,
+        force.unwrap_or(false),
+    )?;
     tracing::info!("Restarting application via restart_app command");
     app.restart();
 }
@@ -947,8 +953,9 @@ mod tests {
     fn ensure_restartable_refuses_when_recording_and_force_overrides() {
         let pipeline = crate::pipeline::PipelineOrchestrator::new();
         let jobs = crate::commands::FileJobState::default();
+        let downloads = crate::offline::OfflineDownloadState::new();
         // Idle pipeline, no job: restart allowed.
-        assert!(ensure_restartable(&pipeline, &jobs, false).is_ok());
+        assert!(ensure_restartable(&pipeline, &jobs, &downloads, false).is_ok());
 
         pipeline
             .apply(crate::pipeline::StateEvent::StartRecording {
@@ -956,21 +963,22 @@ mod tests {
                 active_window_id: None,
             })
             .unwrap();
-        let err = ensure_restartable(&pipeline, &jobs, false).unwrap_err();
+        let err = ensure_restartable(&pipeline, &jobs, &downloads, false).unwrap_err();
         assert_eq!(err.code, crate::error::ErrorCode::WorkInProgress);
         // force bypasses the guard.
-        assert!(ensure_restartable(&pipeline, &jobs, true).is_ok());
+        assert!(ensure_restartable(&pipeline, &jobs, &downloads, true).is_ok());
     }
 
     #[test]
     fn ensure_restartable_refuses_when_file_job_running() {
         let pipeline = crate::pipeline::PipelineOrchestrator::new();
         let jobs = crate::commands::FileJobState::default();
+        let downloads = crate::offline::OfflineDownloadState::new();
         let _guard = jobs.begin_picking(); // does not set running
-        assert!(ensure_restartable(&pipeline, &jobs, false).is_ok());
+        assert!(ensure_restartable(&pipeline, &jobs, &downloads, false).is_ok());
         // begin() marks a job running.
         let _job = jobs.begin().unwrap();
-        let err = ensure_restartable(&pipeline, &jobs, false).unwrap_err();
+        let err = ensure_restartable(&pipeline, &jobs, &downloads, false).unwrap_err();
         assert_eq!(err.code, crate::error::ErrorCode::WorkInProgress);
     }
 
@@ -1152,6 +1160,8 @@ mod tests {
             authorized_drop_paths: std::sync::Mutex::new(Vec::new()),
             widget_timer: crate::overlay::WidgetTimerState::new(),
             mic_meter: crate::audio::MicMeterState::new(),
+            whisper_server: std::sync::Arc::new(crate::stt::WhisperServerManager::new()),
+            offline_downloads: crate::offline::OfflineDownloadState::new(),
         }
     }
 

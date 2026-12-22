@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { OnboardingFlow } from "./OnboardingFlow";
 import * as tauri from "../../lib/tauri";
 import { useAppStore } from "../../stores/appStore";
+import { useOfflineStore } from "../../stores/offlineStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import type {
   TranscriptionCompleteEvent,
@@ -14,6 +15,7 @@ import type {
 describe("OnboardingFlow", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    useOfflineStore.getState().reset();
     useSettingsStore.setState({ settings: {}, loaded: true, error: null });
     useAppStore.setState({ state: "idle" });
   });
@@ -380,5 +382,72 @@ describe("OnboardingFlow", () => {
       expect(screen.getByRole("heading", { name: "Hotkey" })).toBeInTheDocument();
     });
     expect(tauri.updateSetting).not.toHaveBeenCalledWith("llm_engine", "off");
+  });
+
+  it("saves Offline Local settings without calling setWhisperCppPaths when managed offline is ready", async () => {
+    const user = userEvent.setup();
+    vi.mocked(tauri.getOfflineCatalog).mockResolvedValueOnce({
+      mode: "managed_server",
+      server_running: false,
+      server_port: null,
+      active_runtime_id: "win-cpu",
+      active_model_id: "base",
+      runtimes: [
+        {
+          id: "win-cpu",
+          name: "whisper-server (CPU)",
+          platform: "windows",
+          accelerator: "cpu",
+          version: "v1.7.0",
+          size_bytes: 12_000_000,
+          installed: true,
+          partial_bytes: 0,
+          active: true,
+          available_for_platform: true,
+        },
+      ],
+      models: [
+        {
+          id: "base",
+          name: "Base",
+          filename: "ggml-base.bin",
+          size_bytes: 148_000_000,
+          ram_mb: 390,
+          quantization: "F16",
+          recommended: true,
+          installed: true,
+          partial_bytes: 0,
+          active: true,
+        },
+      ],
+    });
+    useSettingsStore.setState({
+      settings: {
+        language: "en",
+        onboarding_resume_step: "stt_setup",
+        stt_engine: "whisper_cpp",
+        stt_language: "en",
+        whisper_cpp_threads: 4,
+      },
+      loaded: true,
+      error: null,
+    });
+
+    render(<OnboardingFlow onComplete={vi.fn()} />);
+
+    expect(await screen.findByText("Base")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Save & Continue" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Hotkey" })).toBeInTheDocument();
+    });
+    expect(tauri.updateSetting).toHaveBeenCalledWith(
+      "stt_engine",
+      "whisper_cpp",
+    );
+    expect(tauri.updateSetting).toHaveBeenCalledWith("stt_language", "en");
+    expect(tauri.updateSetting).toHaveBeenCalledWith("whisper_cpp_threads", 4);
+    expect(tauri.setWhisperCppPaths).not.toHaveBeenCalled();
   });
 });
