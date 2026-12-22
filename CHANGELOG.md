@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-22
+
+### New Features
+- Added a 1-click Offline Model Manager in `Settings -> STT -> Offline Local`: download pinned GGML models (`Tiny`, `Base`, `Small`, `Medium (Q5_0)`, `Large v3 Turbo (Q5_0)`, and `Large v3 Turbo (Q8_0)`) and official whisper.cpp `b5907` `whisper-server` runtimes (Windows x64 CPU, Windows x64 CUDA 12.4, Windows ARM64 CPU, Linux x64 CPU, and Linux ARM64 CPU), with resumable downloads, SHA-256 verification, free disk space checks, safe archive extraction, live progress and speed, cancel, activate, and two-step delete confirmation.
+- Added an app-managed `whisper-server` runtime that starts on demand on a loopback-only `127.0.0.1` port, keeps the active model warm between dictations, unloads after a configurable idle period (`Never`, `5`, `15`, `30`, or `60` minutes), exposes a live status bar with a `Stop Server` action, and shuts down with the app.
+- Added a compact Offline Model Manager to the onboarding STT setup step with three starter models (`Tiny`, `Base`, and `Large v3 Turbo (Q5_0)`).
+
+### Improvements
+- Kept the manual `whisper-cli` setup available as a collapsed `Advanced: Bring Your Own whisper-cli` section, and showed Homebrew or BYO guidance on macOS (Metal) and for Vulkan, where no official prebuilt runtime archive exists.
+- Extended data-directory migration to copy downloaded offline runtimes and models (skipping partial downloads), preserve Unix executable permissions, roll back cleanly on failure, and re-anchor managed runtime and model paths on restart, with a notice in General settings and onboarding that large models may slow the first restart.
+- Updated Home and File Transcription readiness checks to recognize a configured managed offline runtime and model.
+- Added English and Indonesian translations for the Offline Model Manager, runtime status, download errors, and data-directory notice.
+- Expanded automated test coverage to 601 Rust tests and 386 frontend tests across 50 suites.
+
+### Security
+- Restricted the managed `whisper-server` to loopback, pinned every runtime and model download to a fixed URL and SHA-256 checksum, rejected archive entries that escape the extraction directory, and verified managed runtime binaries against a protected token before launch.
+
 ## [0.10.0] - 2026-12-21
 
 ### New Features
