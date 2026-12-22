@@ -576,3 +576,59 @@ fn os_spawner_spawns_and_terminates_real_child_leaving_no_orphan() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn stop_during_cold_start_health_poll_reaps_child_and_prevents_resurrection() {
+    let spawner = MockServerSpawner::new(MockServerBehavior {
+        health_503_count: 1000,
+        ..Default::default()
+    });
+    let manager = Arc::new(WhisperServerManager::with_spawner_and_timing(
+        spawner.clone(),
+        Duration::from_secs(30),
+        Duration::from_millis(25),
+        Duration::from_secs(60),
+    ));
+
+    let mgr_bg = Arc::clone(&manager);
+    let handle = tokio::spawn(async move {
+        mgr_bg
+            .ensure_ready(&sample_server_config("base.bin", 15))
+            .await
+    });
+
+    // Wait until the child is spawned and polling /health (503).
+    let wait_start = Instant::now();
+    while spawner.spawn_count.load(Ordering::Acquire) == 0 {
+        assert!(
+            wait_start.elapsed() < Duration::from_secs(3),
+            "mock server did not spawn within 3s"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    assert!(!manager.status().running);
+
+    let stop_started = Instant::now();
+    manager.shutdown();
+
+    let err = tokio::time::timeout(Duration::from_secs(2), handle)
+        .await
+        .expect("ensure_ready did not abort promptly after shutdown")
+        .unwrap()
+        .expect_err("ensure_ready must fail when stopped during cold start");
+    assert_eq!(err.code, ErrorCode::OfflineRuntimeError);
+    assert!(
+        stop_started.elapsed() < Duration::from_secs(1),
+        "shutdown during cold start must abort immediately instead of waiting for health timeout"
+    );
+    assert_eq!(
+        spawner.terminated_count.load(Ordering::Acquire),
+        1,
+        "starting child must be terminated synchronously on shutdown"
+    );
+    assert!(
+        !manager.status().running,
+        "stopped cold-starting server must never resurrect into running state"
+    );
+}

@@ -189,8 +189,15 @@ struct RunningServer {
     ready: bool,
 }
 
+struct StoppedProcesses {
+    running: Option<Box<dyn ServerProcess>>,
+    starting: Option<Box<dyn ServerProcess>>,
+}
+
 struct ServerState {
     running: Option<RunningServer>,
+    starting: Option<Box<dyn ServerProcess>>,
+    stop_epoch: u64,
     generation: u64,
     in_flight: usize,
     last_used: Instant,
@@ -202,6 +209,8 @@ impl ServerState {
     fn new() -> Self {
         Self {
             running: None,
+            starting: None,
+            stop_epoch: 0,
             generation: 0,
             in_flight: 0,
             last_used: Instant::now(),
@@ -224,6 +233,13 @@ impl ServerState {
         }
         process
     }
+
+    fn take_all_for_stop(&mut self) -> StoppedProcesses {
+        self.stop_epoch = self.stop_epoch.wrapping_add(1);
+        let running = self.take_running();
+        let starting = self.starting.take();
+        StoppedProcesses { running, starting }
+    }
 }
 
 enum IdleCheck {
@@ -232,34 +248,19 @@ enum IdleCheck {
     Terminate(Box<dyn ServerProcess>),
 }
 
-/// Ensures a half-started child process is terminated on error or cancellation.
-struct StartingProcessGuard {
-    process: Option<Box<dyn ServerProcess>>,
+/// Ensures a starting child process tracked in `ServerState` is reaped if `ensure_ready`
+/// fails or its future is cancelled/dropped before promotion to `running`.
+struct StartingStateGuard {
+    state: Arc<std::sync::Mutex<ServerState>>,
 }
 
-impl StartingProcessGuard {
-    fn new(process: Box<dyn ServerProcess>) -> Self {
-        Self {
-            process: Some(process),
-        }
-    }
-
-    fn port(&self) -> u16 {
-        self.process.as_ref().map_or(0, |p| p.port())
-    }
-
-    fn is_alive(&mut self) -> bool {
-        self.process.as_mut().is_some_and(|p| p.is_alive())
-    }
-
-    fn take(&mut self) -> Option<Box<dyn ServerProcess>> {
-        self.process.take()
-    }
-}
-
-impl Drop for StartingProcessGuard {
+impl Drop for StartingStateGuard {
     fn drop(&mut self) {
-        if let Some(mut process) = self.process.take() {
+        let starting = {
+            let mut guard = self.state.lock_recover();
+            guard.starting.take()
+        };
+        if let Some(mut process) = starting {
             process.terminate();
         }
     }
@@ -360,6 +361,7 @@ pub struct WhisperServerManager {
     spawner: Arc<dyn ServerSpawner>,
     lifecycle: tokio::sync::Mutex<()>,
     state: Arc<std::sync::Mutex<ServerState>>,
+    stop_notify: Arc<tokio::sync::Notify>,
     health_timeout: Duration,
     health_poll_interval: Duration,
     idle_check_interval: Duration,
@@ -401,6 +403,7 @@ impl WhisperServerManager {
             spawner,
             lifecycle: tokio::sync::Mutex::new(()),
             state: Arc::new(std::sync::Mutex::new(ServerState::new())),
+            stop_notify: Arc::new(tokio::sync::Notify::new()),
             health_timeout,
             health_poll_interval,
             idle_check_interval,
@@ -442,7 +445,7 @@ impl WhisperServerManager {
     fn try_reuse_or_take_stale(
         &self,
         config: &WhisperServerConfig,
-    ) -> (Option<String>, Option<Box<dyn ServerProcess>>) {
+    ) -> (Option<String>, Option<Box<dyn ServerProcess>>, u64) {
         let key = config_key(config);
         let mut guard = self.state.lock_recover();
         let reused_port = guard.running.as_mut().and_then(|running| {
@@ -452,26 +455,74 @@ impl WhisperServerManager {
         if let Some(port) = reused_port {
             guard.idle_unload_minutes = config.idle_unload_minutes;
             guard.last_used = Instant::now();
-            return (Some(loopback_base_url(port)), None);
+            return (Some(loopback_base_url(port)), None, guard.stop_epoch);
         }
-        (None, guard.take_running())
+        let stale = guard.take_running();
+        let epoch = guard.stop_epoch;
+        (None, stale, epoch)
+    }
+
+    fn register_starting(
+        &self,
+        mut process: Box<dyn ServerProcess>,
+        start_epoch: u64,
+    ) -> Result<u16> {
+        let actual_port = process.port();
+        let mut guard = self.state.lock_recover();
+        if guard.stop_epoch != start_epoch {
+            drop(guard);
+            process.terminate();
+            return Err(AppError::offline_runtime(
+                "whisper-server startup aborted by stop request",
+            ));
+        }
+        let prior = guard.starting.replace(process);
+        drop(guard);
+        if let Some(mut old) = prior {
+            old.terminate();
+        }
+        Ok(actual_port)
     }
 
     async fn poll_until_ready(
         &self,
         client: &reqwest::Client,
-        guard: &mut StartingProcessGuard,
+        port: u16,
+        start_epoch: u64,
     ) -> Result<u16> {
-        let port = guard.port();
         let url = format!("{}/health", loopback_base_url(port));
         let deadline = Instant::now() + self.health_timeout;
         loop {
-            if !guard.is_alive() {
-                return Err(AppError::offline_runtime(
-                    "whisper-server exited before becoming ready",
-                ));
+            // Register wakeups before checking stop_epoch so a concurrent stop()
+            // cannot fire between the epoch check and the select! await.
+            let stopped = self.stop_notify.notified();
+            tokio::pin!(stopped);
+            stopped.as_mut().enable();
+
+            {
+                let mut guard = self.state.lock_recover();
+                if guard.stop_epoch != start_epoch {
+                    return Err(AppError::offline_runtime(
+                        "whisper-server startup aborted by stop request",
+                    ));
+                }
+                if !guard.starting.as_mut().is_some_and(|p| p.is_alive()) {
+                    return Err(AppError::offline_runtime(
+                        "whisper-server exited before becoming ready",
+                    ));
+                }
             }
-            if check_health(client, &url).await {
+
+            let healthy = tokio::select! {
+                biased;
+                _ = &mut stopped => {
+                    return Err(AppError::offline_runtime(
+                        "whisper-server startup aborted by stop request",
+                    ));
+                }
+                ok = check_health(client, &url) => ok,
+            };
+            if healthy {
                 return Ok(port);
             }
             if Instant::now() >= deadline {
@@ -479,17 +530,38 @@ impl WhisperServerManager {
                     "Timed out waiting for whisper-server /health",
                 ));
             }
-            tokio::time::sleep(self.health_poll_interval).await;
+            tokio::select! {
+                biased;
+                _ = &mut stopped => {
+                    return Err(AppError::offline_runtime(
+                        "whisper-server startup aborted by stop request",
+                    ));
+                }
+                _ = tokio::time::sleep(self.health_poll_interval) => {}
+            }
         }
     }
 
-    fn install_ready(
+    fn promote_starting_to_ready(
         &self,
-        process: Box<dyn ServerProcess>,
         config: &WhisperServerConfig,
         port: u16,
-    ) -> u64 {
+        start_epoch: u64,
+    ) -> Result<u64> {
         let mut guard = self.state.lock_recover();
+        if guard.stop_epoch != start_epoch {
+            let abandoned = guard.starting.take();
+            drop(guard);
+            if let Some(mut process) = abandoned {
+                process.terminate();
+            }
+            return Err(AppError::offline_runtime(
+                "whisper-server startup aborted by stop request",
+            ));
+        }
+        let process = guard.starting.take().ok_or_else(|| {
+            AppError::offline_runtime("whisper-server handle missing during startup")
+        })?;
         guard.generation = guard.generation.wrapping_add(1);
         let generation = guard.generation;
         guard.idle_unload_minutes = config.idle_unload_minutes;
@@ -500,7 +572,7 @@ impl WhisperServerManager {
             port,
             ready: true,
         });
-        generation
+        Ok(generation)
     }
 
     fn spawn_idle_watcher(&self, generation: u64) {
@@ -526,7 +598,7 @@ impl WhisperServerManager {
 
     pub async fn ensure_ready(&self, config: &WhisperServerConfig) -> Result<String> {
         let _lifecycle = self.lifecycle.lock().await;
-        let (reused, stale) = self.try_reuse_or_take_stale(config);
+        let (reused, stale, start_epoch) = self.try_reuse_or_take_stale(config);
         if let Some(url) = reused {
             return Ok(url);
         }
@@ -536,22 +608,28 @@ impl WhisperServerManager {
         let client = loopback_http_client()?;
         let port = bind_ephemeral_port()?;
         let process = self.spawner.spawn(config, port)?;
-        let mut starting = StartingProcessGuard::new(process);
-        let actual_port = self.poll_until_ready(&client, &mut starting).await?;
-        let ready_process = starting
-            .take()
-            .ok_or_else(|| AppError::offline_runtime("whisper-server handle missing"))?;
-        let generation = self.install_ready(ready_process, config, actual_port);
+        let actual_port = self.register_starting(process, start_epoch)?;
+        let _starting_guard = StartingStateGuard {
+            state: Arc::clone(&self.state),
+        };
+        let ready_port = self
+            .poll_until_ready(&client, actual_port, start_epoch)
+            .await?;
+        let generation = self.promote_starting_to_ready(config, ready_port, start_epoch)?;
         self.spawn_idle_watcher(generation);
-        Ok(loopback_base_url(actual_port))
+        Ok(loopback_base_url(ready_port))
     }
 
     pub fn stop(&self) {
-        let process = {
+        let stopped = {
             let mut guard = self.state.lock_recover();
-            guard.take_running()
+            guard.take_all_for_stop()
         };
-        if let Some(mut proc_handle) = process {
+        self.stop_notify.notify_waiters();
+        if let Some(mut proc_handle) = stopped.running {
+            proc_handle.terminate();
+        }
+        if let Some(mut proc_handle) = stopped.starting {
             proc_handle.terminate();
         }
     }
