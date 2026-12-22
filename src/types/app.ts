@@ -195,6 +195,48 @@ export interface UpdateInfo {
 
 export type ThemePreference = "dark" | "light" | "system";
 
+export type OfflineAccelerator = "cpu" | "cuda" | "vulkan" | "metal";
+
+export type OfflineItemKind = "runtime" | "model";
+
+export type WhisperCppMode = "managed_server" | "byo_cli";
+
+export interface OfflineModelInfo {
+  id: string;
+  name: string;
+  filename: string;
+  size_bytes: number;
+  ram_mb: number;
+  quantization: string;
+  recommended: boolean;
+  installed: boolean;
+  partial_bytes: number;
+  active: boolean;
+}
+
+export interface OfflineRuntimeInfo {
+  id: string;
+  name: string;
+  platform: string;
+  accelerator: OfflineAccelerator;
+  version: string;
+  size_bytes: number;
+  installed: boolean;
+  partial_bytes: number;
+  active: boolean;
+  available_for_platform: boolean;
+}
+
+export interface OfflineCatalogStatus {
+  mode: WhisperCppMode;
+  server_running: boolean;
+  server_port: number | null;
+  active_runtime_id: string | null;
+  active_model_id: string | null;
+  runtimes: OfflineRuntimeInfo[];
+  models: OfflineModelInfo[];
+}
+
 // Settings is a flat key->value map (values are JSON).
 export interface KnownSettings {
   theme?: ThemePreference;
@@ -236,6 +278,12 @@ export interface KnownSettings {
   whisper_cpp_binary_path?: string;
   whisper_cpp_model_path?: string;
   whisper_cpp_threads?: number;
+  whisper_cpp_mode?: WhisperCppMode;
+  whisper_server_idle_unload_minutes?: number;
+  whisper_server_runtime_id?: string;
+  whisper_server_model_id?: string;
+  whisper_server_binary_path?: string;
+  whisper_server_model_path?: string;
   llm_engine?: string;
   llm_provider?: LlmProviderPresetId | string;
   llm_base_url?: string;

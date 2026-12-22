@@ -104,6 +104,20 @@ vi.mock("../lib/tauri", () => ({
     total_duration_ms: 0,
     total_sessions: 0,
   }),
+  getOfflineCatalog: vi.fn().mockResolvedValue({
+    mode: "byo_cli",
+    server_running: false,
+    server_port: null,
+    active_runtime_id: null,
+    active_model_id: null,
+    runtimes: [],
+    models: [],
+  }),
+  downloadOfflineItem: vi.fn().mockResolvedValue(undefined),
+  cancelOfflineDownload: vi.fn().mockResolvedValue(undefined),
+  deleteOfflineItem: vi.fn().mockResolvedValue(undefined),
+  activateOfflineItem: vi.fn().mockResolvedValue(undefined),
+  stopWhisperServer: vi.fn().mockResolvedValue(undefined),
 }));
 
 beforeEach(() => {
