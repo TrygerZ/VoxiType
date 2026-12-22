@@ -72,12 +72,13 @@ fn make_test_state(app_data_dir: PathBuf, master_key: [u8; 32]) -> AppStateInner
     }
 }
 
-fn current_platform_runtime() -> &'static crate::offline::OfflineRuntimeManifest {
+fn current_platform_runtime() -> Option<&'static crate::offline::OfflineRuntimeManifest> {
     let tag = current_platform_tag();
-    OFFLINE_RUNTIMES
-        .iter()
-        .find(|rt| rt.platform == tag)
-        .unwrap_or(&OFFLINE_RUNTIMES[0])
+    OFFLINE_RUNTIMES.iter().find(|rt| rt.platform == tag)
+}
+
+fn sample_runtime() -> &'static crate::offline::OfflineRuntimeManifest {
+    current_platform_runtime().unwrap_or(&OFFLINE_RUNTIMES[0])
 }
 
 fn seed_runtime_binary(app_data_dir: &Path, runtime_id: &str, binary_name: &str) -> PathBuf {
@@ -142,7 +143,6 @@ fn activate_and_delete_offline_items_manage_sealed_tokens_mode_and_active_guards
     let dir = unique_temp_dir("activate_delete");
     let key = [22u8; 32];
     let state = make_test_state(dir.clone(), key);
-    let rt = current_platform_runtime();
 
     // Missing items fail with exact error codes
     assert_eq!(
@@ -150,12 +150,6 @@ fn activate_and_delete_offline_items_manage_sealed_tokens_mode_and_active_guards
             .unwrap_err()
             .code,
         ErrorCode::SttModelNotFound
-    );
-    assert_eq!(
-        activate_offline_item_inner(&state, "runtime", rt.id)
-            .unwrap_err()
-            .code,
-        ErrorCode::OfflineRuntimeError
     );
     assert_eq!(
         activate_offline_item_inner(&state, "model", "nonexistent")
@@ -170,43 +164,63 @@ fn activate_and_delete_offline_items_manage_sealed_tokens_mode_and_active_guards
         ErrorCode::InvalidInput
     );
 
-    // Seed runtime + model, then activate both
-    let bin = seed_runtime_binary(&dir, rt.id, rt.binary_name);
     let model = seed_model_file(&dir, "ggml-base.bin");
 
-    activate_offline_item_inner(&state, "runtime", rt.id).expect("activate runtime");
-    activate_offline_item_inner(&state, "model", "base").expect("activate model");
+    if let Some(rt) = current_platform_runtime() {
+        assert_eq!(
+            activate_offline_item_inner(&state, "runtime", rt.id)
+                .unwrap_err()
+                .code,
+            ErrorCode::OfflineRuntimeError
+        );
 
-    let catalog = get_offline_catalog_inner(&state).unwrap();
-    assert_eq!(catalog.mode, "managed_server");
-    assert_eq!(catalog.active_runtime_id.as_deref(), Some(rt.id));
-    assert_eq!(catalog.active_model_id.as_deref(), Some("base"));
-    assert!(
-        catalog
-            .runtimes
-            .iter()
-            .find(|r| r.id == rt.id)
-            .unwrap()
-            .active
-    );
-    assert!(
-        catalog
-            .models
-            .iter()
-            .find(|m| m.id == "base")
-            .unwrap()
-            .active
-    );
+        let bin = seed_runtime_binary(&dir, rt.id, rt.binary_name);
+        activate_offline_item_inner(&state, "runtime", rt.id).expect("activate runtime");
+        activate_offline_item_inner(&state, "model", "base").expect("activate model");
 
-    let settings = SettingsManager::new(&state.db);
-    let stored_token = settings
-        .get::<String>("whisper_server_binary_token")
-        .unwrap()
-        .unwrap_or_default();
-    assert!(
-        verify_runtime_binary_token(&bin, &stored_token, &key).is_ok(),
-        "activating runtime must seal a valid binary token"
-    );
+        let catalog = get_offline_catalog_inner(&state).unwrap();
+        assert_eq!(catalog.mode, "managed_server");
+        assert_eq!(catalog.active_runtime_id.as_deref(), Some(rt.id));
+        assert_eq!(catalog.active_model_id.as_deref(), Some("base"));
+        assert!(
+            catalog
+                .runtimes
+                .iter()
+                .find(|r| r.id == rt.id)
+                .unwrap()
+                .active
+        );
+        assert!(
+            catalog
+                .models
+                .iter()
+                .find(|m| m.id == "base")
+                .unwrap()
+                .active
+        );
+
+        let settings = SettingsManager::new(&state.db);
+        let stored_token = settings
+            .get::<String>("whisper_server_binary_token")
+            .unwrap()
+            .unwrap_or_default();
+        assert!(
+            verify_runtime_binary_token(&bin, &stored_token, &key).is_ok(),
+            "activating runtime must seal a valid binary token"
+        );
+    } else {
+        // Platforms without a pinned prebuilt archive (e.g., macOS) reject foreign runtimes.
+        assert_eq!(
+            activate_offline_item_inner(&state, "runtime", OFFLINE_RUNTIMES[0].id)
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidInput
+        );
+        activate_offline_item_inner(&state, "model", "base").expect("activate model");
+        let catalog = get_offline_catalog_inner(&state).unwrap();
+        assert_eq!(catalog.mode, "byo_cli");
+        assert_eq!(catalog.active_model_id.as_deref(), Some("base"));
+    }
 
     // Deletion is refused while a download is active
     let guard = state.offline_downloads.try_acquire().unwrap();
@@ -304,15 +318,43 @@ fn build_stt_routes_managed_server_with_token_verification_and_preserves_byo_cli
     let dir = unique_temp_dir("runtime_routing");
     let key = [33u8; 32];
     let state = make_test_state(dir.clone(), key);
-    let rt = current_platform_runtime();
     let settings_mgr = SettingsManager::new(&state.db);
     settings_mgr.set("stt_engine", &"whisper_cpp").unwrap();
 
-    // Seed + activate runtime and model -> managed_server mode
-    seed_runtime_binary(&dir, rt.id, rt.binary_name);
-    seed_model_file(&dir, "ggml-base.bin");
-    activate_offline_item_inner(&state, "runtime", rt.id).unwrap();
-    activate_offline_item_inner(&state, "model", "base").unwrap();
+    // Seed + configure runtime and model in managed_server mode
+    let model = seed_model_file(&dir, "ggml-base.bin");
+    if let Some(rt) = current_platform_runtime() {
+        seed_runtime_binary(&dir, rt.id, rt.binary_name);
+        activate_offline_item_inner(&state, "runtime", rt.id).unwrap();
+        activate_offline_item_inner(&state, "model", "base").unwrap();
+    } else {
+        let rt = sample_runtime();
+        let bin = seed_runtime_binary(&dir, rt.id, rt.binary_name);
+        let (clean_bin, token) = seal_runtime_binary(&bin, &key).unwrap();
+        let clean_model = fs::canonicalize(&model)
+            .unwrap()
+            .to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .to_string();
+        settings_mgr
+            .set("whisper_cpp_mode", &"managed_server")
+            .unwrap();
+        settings_mgr
+            .set("whisper_server_runtime_id", &rt.id)
+            .unwrap();
+        settings_mgr
+            .set("whisper_server_model_id", &"base")
+            .unwrap();
+        settings_mgr
+            .set("whisper_server_binary_path", &clean_bin)
+            .unwrap();
+        settings_mgr
+            .set("whisper_server_binary_token", &token)
+            .unwrap();
+        settings_mgr
+            .set("whisper_server_model_path", &clean_model)
+            .unwrap();
+    }
 
     let snap = SettingsSnapshot::load(&state.db).unwrap();
     let dictation_engine = build_stt_from_settings(&state, &snap).expect("managed build succeeds");
@@ -362,7 +404,7 @@ fn data_dir_migration_copies_offline_assets_skips_downloads_and_reanchors_sealed
     fs::create_dir_all(source_dir.join("data")).unwrap();
     fs::create_dir_all(&target_dir).unwrap();
 
-    let rt = current_platform_runtime();
+    let rt = sample_runtime();
     let master_key = crate::crypto::get_master_key(&source_dir, &source_dir).unwrap();
     let source_db_path = source_dir.join("data").join("voxitype.db");
     let source_db = Database::open(&source_db_path).unwrap();
@@ -491,7 +533,7 @@ fn failed_offline_migration_rolls_back_db_key_and_staging_for_clean_retry() {
     fs::create_dir_all(source_dir.join("data")).unwrap();
     fs::create_dir_all(&target_dir).unwrap();
 
-    let rt = current_platform_runtime();
+    let rt = sample_runtime();
     let _master_key = crate::crypto::get_master_key(&source_dir, &source_dir).unwrap();
     let source_db_path = source_dir.join("data").join("voxitype.db");
     {
