@@ -39,6 +39,8 @@ mod v0100_u35_tests;
 #[cfg(test)]
 mod v0110_u41_tests;
 #[cfg(test)]
+mod v0110_u42_tests;
+#[cfg(test)]
 mod v090_u21_tests;
 #[cfg(test)]
 mod v090_u22_tests;

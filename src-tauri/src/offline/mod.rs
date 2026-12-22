@@ -1,9 +1,17 @@
 //! Offline model & managed whisper-server runtime subsystem.
 
+pub mod downloader;
 pub mod manifest;
 
 use std::path::{Path, PathBuf};
 
+pub use downloader::{
+    available_disk_space_bytes, download_model, download_runtime, ensure_disk_space,
+    extract_runtime_archive, find_installed_runtime_binary, install_model_from_spec,
+    install_runtime_from_spec, seal_runtime_binary, verify_file_sha256,
+    verify_runtime_binary_token, DownloadGuard, DownloadSpec, InstalledRuntime,
+    OfflineDownloadState, DISK_SPACE_BUFFER_BYTES,
+};
 pub use manifest::{
     current_platform_tag, find_model, find_runtime, is_allowlisted_download_url, ArchiveKind,
     OfflineAccelerator, OfflineCatalogStatus, OfflineModelInfo, OfflineModelManifest,
