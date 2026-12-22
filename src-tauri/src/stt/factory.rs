@@ -11,6 +11,7 @@ use super::types::{
     WhisperCppConfig,
 };
 use super::whisper_cpp::WhisperCppEngine;
+use super::whisper_server::{WhisperServerConfig, WhisperServerEngine, WhisperServerManager};
 use super::SttEngine;
 use crate::error::Result;
 
@@ -24,6 +25,13 @@ impl SttFactory {
 
     pub fn whisper_cpp(config: WhisperCppConfig) -> Arc<dyn SttEngine> {
         Arc::new(WhisperCppEngine::new(config))
+    }
+
+    pub fn whisper_server(
+        manager: Arc<WhisperServerManager>,
+        config: WhisperServerConfig,
+    ) -> Arc<dyn SttEngine> {
+        Arc::new(WhisperServerEngine::new(manager, config))
     }
 
     pub fn elevenlabs(config: ElevenLabsSttConfig) -> Result<Arc<dyn SttEngine>> {
